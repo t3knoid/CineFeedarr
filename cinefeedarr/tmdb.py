@@ -19,6 +19,10 @@ class TMDBError(RuntimeError):
     pass
 
 
+class TMDBNotFound(TMDBError):
+    """TMDB answered 404: the id doesn't exist (any more)."""
+
+
 @dataclass
 class TMDBMovie:
     tmdb_id: int
@@ -113,7 +117,7 @@ class TMDBClient:
     def _get(self, path: str, **params) -> dict:
         resp = self.http.get(f"{API}{path}", params={**self._params, **params})
         if resp.status_code == 404:
-            raise TMDBError(f"not found: {path}")
+            raise TMDBNotFound(f"not found: {path}")
         if resp.status_code == 401:
             raise TMDBError("TMDB rejected the API key (401)")
         resp.raise_for_status()

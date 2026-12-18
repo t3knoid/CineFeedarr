@@ -128,14 +128,18 @@ Only unmatched records, and records named in a `force_match` override, are proce
 
 1. **`force_match` override:** use the given TMDB id (`match_confidence = manual`). `_match_one` checks this itself, and none of the steps below runs.
 2. **The Letterboxd film page** (`/film/<slug>/`): `parse_film_page` reads `<body data-tmdb-id data-tmdb-type="movie">`, the IMDb link and the Letterboxd average rating (`twitter:data2`). This covers nearly every film (`letterboxd`).
-3. **TMDB find by IMDb id**, when the page had an IMDb link but no TMDB id (`imdb`).
+3. **TMDB find by IMDb id**, when the page had an IMDb link but no TMDB id, or its TMDB id no longer exists on TMDB (`imdb`).
 4. **TMDB search** by title and year: the exact year first, then within ±1 year, then any year (`search`).
 
 Steps 2–4 are `_resolve_tmdb_id`, which `_match_one` calls only when there is no override.
 
-If nothing matches, the record stays `unmatched`, gets `error = "no TMDB match"`, and is retried on the next sync. A network error also leaves it unmatched. A 401 from TMDB, meaning a bad API key, stops the whole sync.
+Before creating any row, matching fetches the film's TMDB details (the call in step 3), unless an enriched movie already has that id. If TMDB answers 404 for the id from the Letterboxd page, because TMDB deleted or merged it, matching logs a warning and carries on with steps 3 and 4. A 404 for a `force_match` id isn't second-guessed: the record stays unmatched with the error.
+
+If nothing matches, the record stays `unmatched`, gets `error = "no TMDB match"`, and is retried on the next sync. When the Letterboxd id was the one TMDB doesn't know, the error says so, for example `Letterboxd's TMDB id 1265620 not found on TMDB; no match by IMDb id tt… or title search`; a `force_match` override with the right id fixes it. A network error also leaves it unmatched. A 401 from TMDB, meaning a bad API key, stops the whole sync.
 
 A match finds or creates the `movies` row for that TMDB id and links the record to it. It sets the movie's `letterboxd_slug`, `letterboxd_id` and `letterboxd_rating`, records the list's title and year as `source_title` and `source_year`, and gives it an `angelika-nyc` engagement. Feeds and open JSON use the source title, never TMDB's (TMDB-5).
+
+After matching, every sync (refresh included) removes **orphan** movie rows: never enriched, no source record linked, not created by an `add` override (`match_confidence = manual`) and not named in any override. Older versions created the row before calling TMDB, so a 404 left one behind, holding the film's Letterboxd slug and failing every refresh. Orphans were never in the catalog, so this doesn't break the rule that a sync never deletes a film.
 
 ### 3. Enrich from TMDB
 

@@ -1,13 +1,15 @@
-"""Sync pipeline: fetch -> match -> enrich -> overrides -> classify -> dates -> finish.
+"""Sync pipeline: fetch -> match -> orphans -> enrich -> overrides -> classify -> dates -> finish.
 
 Every step is idempotent. A sync never deletes films: when a title drops off its source, its
-engagement's last_seen_at simply stops advancing.
+engagement's last_seen_at simply stops advancing. The only rows it removes are orphans: movie rows
+left by a failed match, with no source record and no TMDB data (see _remove_orphans).
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
@@ -26,7 +28,7 @@ from .state import (  # noqa: F401  (re-exported for callers and tests)
     release_lock,
     set_state,
 )
-from .tmdb import TMDBClient, TMDBError, TMDBMovie
+from .tmdb import TMDBClient, TMDBError, TMDBMovie, TMDBNotFound
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +40,17 @@ TMDB_MAX_AGE = timedelta(days=182)
 
 class SyncLocked(RuntimeError):
     pass
+
+
+@dataclass
+class Resolution:
+    """Outcome of matching one source record to TMDB."""
+
+    tmdb_id: int | None
+    confidence: str  # manual | letterboxd | imdb | search | none
+    rating: float | None
+    details: TMDBMovie | None = None  # already fetched while checking the id
+    error: str = "no TMDB match"
 
 
 # ---------------------------------------------------------------- enrichment
@@ -142,6 +155,7 @@ class SyncPipeline:
                 if mode in ("incremental", "full") and self.source is not None:
                     self._fetch(session, run, mode)
                     self._match(session, run)
+                self._remove_orphans(session)
                 self._refresh(session, run)
                 self._expire_stale(session)
                 self._classify_and_date(session)
@@ -237,32 +251,67 @@ class SyncPipeline:
                 session.commit()
         session.commit()
 
-    def _resolve_tmdb_id(self, rec: SourceRecord) -> tuple[int | None, str, float | None]:
+    def _needs_details(self, session: Session, tmdb_id: int) -> bool:
+        """True when matching this id will fetch its TMDB details: no enriched movie has it yet."""
+        if self.tmdb is None:
+            return False
+        movie = session.scalar(select(Movie).where(Movie.tmdb_id == tmdb_id))
+        return movie is None or movie.enriched_at is None
+
+    def _resolve_tmdb_id(self, session: Session, rec: SourceRecord) -> Resolution:
+        """Letterboxd's TMDB id, then TMDB find by IMDb id, then title-and-year search.
+
+        A Letterboxd id that TMDB answers 404 for (deleted or merged there) falls through to the
+        IMDb and search steps instead of failing the record on every sync."""
         assert self.source is not None
         entry = SourceEntry(rec.source, rec.external_id, rec.raw_title, rec.raw_year, rec.payload_json or {})
         hint = self.source.match_hint(entry)
+        stale_id: int | None = None
         if hint.tmdb_id:
-            return hint.tmdb_id, "letterboxd", hint.rating
+            if not self._needs_details(session, hint.tmdb_id):
+                return Resolution(hint.tmdb_id, "letterboxd", hint.rating)
+            assert self.tmdb is not None
+            try:
+                details = self.tmdb.movie(hint.tmdb_id)
+            except TMDBNotFound:
+                stale_id = hint.tmdb_id
+                log.warning(
+                    "Letterboxd's TMDB id %s for %s doesn't exist on TMDB; trying IMDb id and search",
+                    stale_id,
+                    rec.external_id,
+                )
+            else:
+                return Resolution(hint.tmdb_id, "letterboxd", hint.rating, details)
         if self.tmdb is None:
-            return None, "none", hint.rating
+            return Resolution(None, "none", hint.rating)
         if hint.imdb_id:
             tid = self.tmdb.find_by_imdb(hint.imdb_id)
             if tid:
-                return tid, "imdb", hint.rating
-        return self.tmdb.search(rec.raw_title, rec.raw_year), "search", hint.rating
+                return Resolution(tid, "imdb", hint.rating)
+        tid = self.tmdb.search(rec.raw_title, rec.raw_year)
+        if tid:
+            return Resolution(tid, "search", hint.rating)
+        error = "no TMDB match"
+        if stale_id is not None:
+            imdb = f"IMDb id {hint.imdb_id}" if hint.imdb_id else "IMDb id (none on the page)"
+            error = f"Letterboxd's TMDB id {stale_id} not found on TMDB; no match by {imdb} or title search"
+        return Resolution(None, "search", hint.rating, error=error)
 
     def _match_one(self, session: Session, rec: SourceRecord, forced_id: int | None, run: SyncRun) -> None:
-        if forced_id:
-            tmdb_id, confidence, lb_rating = forced_id, "manual", None
-        else:
-            tmdb_id, confidence, lb_rating = self._resolve_tmdb_id(rec)
+        res = Resolution(forced_id, "manual", None) if forced_id else self._resolve_tmdb_id(session, rec)
+        tmdb_id, confidence, lb_rating = res.tmdb_id, res.confidence, res.rating
         if lb_rating is not None:
             rec.payload_json = {**(rec.payload_json or {}), "letterboxd_rating": lb_rating}
         if not tmdb_id:
             rec.status = "unmatched"
-            rec.error = "no TMDB match"
+            rec.error = res.error
             run.failed += 1
             return
+        # Fetch TMDB details before creating any row, so an id TMDB doesn't know leaves nothing behind.
+        details = res.details
+        if details is None and self._needs_details(session, tmdb_id):
+            assert self.tmdb is not None
+            details = self.tmdb.movie(tmdb_id)
         movie = session.scalar(select(Movie).where(Movie.tmdb_id == tmdb_id))
         created = movie is None
         if movie is None:
@@ -284,8 +333,8 @@ class SyncPipeline:
             movie.letterboxd_rating = lb_rating
         movie.match_confidence = confidence
         ensure_engagement(movie, rec.source)
-        if movie.enriched_at is None and self.tmdb is not None:
-            apply_tmdb(session, movie, self.tmdb.movie(tmdb_id), self.genre_cache)
+        if details is not None:
+            apply_tmdb(session, movie, details, self.genre_cache)
         session.flush()
         rec.movie_id = movie.id
         rec.status = "matched"
@@ -294,6 +343,31 @@ class SyncPipeline:
             run.added += 1
         else:
             run.updated += 1
+
+    def _remove_orphans(self, session: Session) -> None:
+        """Delete movie rows that a failed match left behind: never enriched, no source record linked,
+        and not created by an override. Before matching checked ids with TMDB first, a Letterboxd id
+        that TMDB answered 404 for left such a row, which then held the film's Letterboxd slug and
+        failed every TMDB refresh. They were never films in the catalog, so DB-1 doesn't apply."""
+        override_ids = {
+            s.tmdb_id for s in load_yaml_overrides(self.settings.seed_overrides_path) if s.tmdb_id
+        }
+        linked = select(SourceRecord.movie_id).where(SourceRecord.movie_id.is_not(None))
+        orphans = [
+            m
+            for m in session.scalars(
+                select(Movie).where(
+                    Movie.enriched_at.is_(None),
+                    Movie.id.not_in(linked),
+                    or_(Movie.match_confidence.is_(None), Movie.match_confidence != "manual"),
+                )
+            )
+            if m.tmdb_id not in override_ids
+        ]
+        for movie in orphans:
+            log.warning("removing orphan movie row %s (tmdb %s, never enriched)", movie.id, movie.tmdb_id)
+            session.delete(movie)
+        session.commit()
 
     def _refresh(self, session: Session, run: SyncRun) -> None:
         """Re-fetch TMDB data for the stalest films (ratings and votes drift over time)."""
