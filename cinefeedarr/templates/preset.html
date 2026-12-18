@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% from "_macros.html" import feed_box, radarr_steps, movie_card %}
+{% block title %}{{ preset.name }} · CineFeedarr{% endblock %}
+{% block content %}
+<h1>{{ preset.name }}</h1>
+<p class="muted">{{ preset.description }} · {{ "{:,}".format(result.total) }} films</p>
+{{ feed_box(feeds) }}
+{{ radarr_steps() }}
+<div class="grid">
+  {% for m in result.movies %}{{ movie_card(m, rank=loop.index if preset.filter_json.get("limit") else None) }}{% endfor %}
+</div>
+<p class="muted">Open data for this list: <a href="/data/v1/presets/{{ preset.slug }}.json">/data/v1/presets/{{ preset.slug }}.json</a></p>
+{% endblock %}

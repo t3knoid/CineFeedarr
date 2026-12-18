@@ -1,0 +1,18 @@
+# Manual corrections applied after every sync. Examples (uncomment to use):
+#
+# - action: force_match          # Letterboxd slug -> TMDB id, when automatic matching picks the wrong film
+#   external_id: another-world-2025-2
+#   tmdb_id: 123456
+#
+# - action: exclude              # hide a film from every list and feed
+#   tmdb_id: 123456
+#   note: Not a feature film
+#
+# - action: set_field            # fix a single field (see cinefeedarr/overrides.py SETTABLE_FIELDS)
+#   tmdb_id: 76
+#   field: engagement_date
+#   value: 1995-01-27
+#
+# - action: add                  # a film that played at Angelika but is missing from the sources
+#   tmdb_id: 76
+[]

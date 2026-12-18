@@ -1,0 +1,438 @@
+"""Sync pipeline: fetch -> match -> enrich -> overrides -> classify -> dates -> finish.
+
+Every step is idempotent. A sync never deletes films: when a title drops off its source, its
+engagement's last_seen_at simply stops advancing.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session, sessionmaker
+
+from .classify import is_foreign, is_independent
+from .config import Settings, get_settings
+from .models import Engagement, Genre, Movie, SourceRecord, SyncRun, utcnow
+from .overrides import OverrideSpec, coerce, load_yaml_overrides
+from .sources.base import SourceAdapter, SourceEntry
+from .state import (  # noqa: F401  (re-exported for callers and tests)
+    CATALOG_VERSION_KEY,
+    MEAN_RATING_KEY,
+    acquire_lock,
+    get_state,
+    release_lock,
+    set_state,
+)
+from .tmdb import TMDBClient, TMDBError, TMDBMovie
+
+log = logging.getLogger(__name__)
+
+THEATER = "angelika-nyc"
+CURRENT_WINDOW = timedelta(days=90)
+# TMDB's terms limit how long its data may be cached (TMDB-1).
+TMDB_MAX_AGE = timedelta(days=182)
+
+
+class SyncLocked(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------- enrichment
+
+
+def _genre(session: Session, gid: int, name: str, cache: dict[int, Genre]) -> Genre:
+    if gid in cache:
+        return cache[gid]
+    g = session.get(Genre, gid)
+    if g is None:
+        g = Genre(id=gid, name=name)
+        session.add(g)
+    cache[gid] = g
+    return g
+
+
+def apply_tmdb(session: Session, movie: Movie, tm: TMDBMovie, genre_cache: dict[int, Genre]) -> None:
+    movie.tmdb_id = tm.tmdb_id
+    movie.imdb_id = tm.imdb_id
+    movie.title = tm.title or movie.title
+    movie.original_title = tm.original_title
+    movie.year = tm.year or movie.year
+    movie.release_date = tm.release_date
+    movie.us_release_date = tm.us_release_date
+    movie.original_language = tm.original_language
+    movie.origin_countries = tm.origin_countries
+    movie.production_companies = tm.production_companies
+    movie.keywords = tm.keywords
+    movie.runtime = tm.runtime
+    movie.overview = tm.overview
+    movie.poster_path = tm.poster_path
+    movie.tmdb_rating = tm.vote_average
+    movie.tmdb_votes = tm.vote_count
+    movie.popularity = tm.popularity
+    movie.genres = [_genre(session, gid, name, genre_cache) for gid, name in tm.genres]
+    movie.enriched_at = utcnow()
+
+
+def clear_tmdb(movie: Movie) -> None:
+    for field in (
+        "original_title",
+        "release_date",
+        "us_release_date",
+        "original_language",
+        "runtime",
+        "overview",
+        "poster_path",
+        "tmdb_rating",
+        "tmdb_votes",
+        "popularity",
+        "enriched_at",
+    ):
+        setattr(movie, field, None)
+    movie.origin_countries = []
+    movie.production_companies = []
+    movie.keywords = []
+    movie.genres = []
+    if movie.source_title:
+        movie.title, movie.year = movie.source_title, movie.source_year
+
+
+def ensure_engagement(movie: Movie, source: str) -> Engagement:
+    for e in movie.engagements:
+        if e.theater == THEATER:
+            e.last_seen_at = utcnow()
+            return e
+    e = Engagement(theater=THEATER, source=source)
+    movie.engagements.append(e)
+    return e
+
+
+# ---------------------------------------------------------------- pipeline
+
+
+class SyncPipeline:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session] | Callable[[], Session],
+        source: SourceAdapter | None,
+        tmdb: TMDBClient | None,
+        settings: Settings | None = None,
+    ):
+        self.session_factory = session_factory
+        self.source = source
+        self.tmdb = tmdb
+        self.settings = settings or get_settings()
+        self.genre_cache: dict[int, Genre] = {}
+
+    # -- public
+
+    def run(self, mode: str = "incremental") -> SyncRun:
+        """mode: incremental | full | refresh (TMDB refresh + overrides only)."""
+        session = self.session_factory()
+        self.genre_cache = {}  # Genre rows are bound to this run's session
+        try:
+            if not acquire_lock(session):
+                raise SyncLocked("a sync is already running")
+            run = SyncRun(source=self.source.name if self.source else "none", mode=mode)
+            session.add(run)
+            session.commit()
+            try:
+                if mode in ("incremental", "full") and self.source is not None:
+                    self._fetch(session, run, mode)
+                    self._match(session, run)
+                self._refresh(session, run)
+                self._expire_stale(session)
+                self._classify_and_date(session)
+                self._apply_overrides(session)
+                self._finish(session)
+                run.status = "ok"
+            except Exception as exc:  # keep last good data; record the failure
+                session.rollback()
+                log.exception("sync failed")
+                run = session.merge(run)
+                run.status = "failed"
+                run.error = f"{type(exc).__name__}: {exc}"[:2000]
+            run.finished_at = utcnow()
+            session.commit()
+            return run
+        finally:
+            try:
+                release_lock(session)
+            finally:
+                session.close()
+
+    # -- steps
+
+    def _fetch(self, session: Session, run: SyncRun, mode: str) -> None:
+        assert self.source is not None
+        known = set(
+            session.scalars(select(SourceRecord.external_id).where(SourceRecord.source == self.source.name))
+        )
+        now = utcnow()
+        seen = 0
+        for entry in self.source.iter_entries(mode, known):
+            seen += 1
+            rec = session.scalar(
+                select(SourceRecord).where(
+                    SourceRecord.source == entry.source, SourceRecord.external_id == entry.external_id
+                )
+            )
+            if rec is None:
+                rec = SourceRecord(
+                    source=entry.source,
+                    external_id=entry.external_id,
+                    raw_title=entry.title,
+                    raw_year=entry.year,
+                    payload_json=entry.payload,
+                )
+                session.add(rec)
+                known.add(entry.external_id)
+            else:
+                rec.raw_title, rec.raw_year = entry.title, entry.year
+                rec.payload_json = {**(rec.payload_json or {}), **entry.payload}
+                rec.last_seen_at = now
+                if rec.movie_id:
+                    movie = session.get(Movie, rec.movie_id)
+                    if movie is not None:
+                        ensure_engagement(movie, entry.source)
+            if seen % 100 == 0:
+                session.commit()
+        session.commit()
+        log.info("fetched %s entries from %s", seen, self.source.name)
+
+    def _forced_matches(self, session: Session) -> dict[str, int]:
+        return {
+            o.external_id: int(o.tmdb_id)
+            for o in load_yaml_overrides(self.settings.seed_overrides_path)
+            if o.action == "force_match" and o.external_id and o.tmdb_id
+        }
+
+    def _match(self, session: Session, run: SyncRun) -> None:
+        assert self.source is not None
+        forced = self._forced_matches(session)
+        records = list(
+            session.scalars(
+                select(SourceRecord).where(
+                    SourceRecord.source == self.source.name,
+                    or_(SourceRecord.status == "unmatched", SourceRecord.external_id.in_(list(forced))),
+                )
+            )
+        )
+        log.info("matching %s records", len(records))
+        for i, rec in enumerate(records, 1):
+            try:
+                self._match_one(session, rec, forced.get(rec.external_id), run)
+            except TMDBError as exc:
+                if "API key" in str(exc):
+                    raise
+                rec.error = str(exc)[:1000]
+                run.failed += 1
+            except Exception as exc:  # network glitches etc.: leave unmatched for the next run
+                log.warning("match failed for %s: %s", rec.external_id, exc)
+                rec.error = f"{type(exc).__name__}: {exc}"[:1000]
+                run.failed += 1
+            if i % 25 == 0:
+                session.commit()
+        session.commit()
+
+    def _resolve_tmdb_id(self, rec: SourceRecord) -> tuple[int | None, str, float | None]:
+        assert self.source is not None
+        entry = SourceEntry(rec.source, rec.external_id, rec.raw_title, rec.raw_year, rec.payload_json or {})
+        hint = self.source.match_hint(entry)
+        if hint.tmdb_id:
+            return hint.tmdb_id, "letterboxd", hint.rating
+        if self.tmdb is None:
+            return None, "none", hint.rating
+        if hint.imdb_id:
+            tid = self.tmdb.find_by_imdb(hint.imdb_id)
+            if tid:
+                return tid, "imdb", hint.rating
+        return self.tmdb.search(rec.raw_title, rec.raw_year), "search", hint.rating
+
+    def _match_one(self, session: Session, rec: SourceRecord, forced_id: int | None, run: SyncRun) -> None:
+        if forced_id:
+            tmdb_id, confidence, lb_rating = forced_id, "manual", None
+        else:
+            tmdb_id, confidence, lb_rating = self._resolve_tmdb_id(rec)
+        if lb_rating is not None:
+            rec.payload_json = {**(rec.payload_json or {}), "letterboxd_rating": lb_rating}
+        if not tmdb_id:
+            rec.status = "unmatched"
+            rec.error = "no TMDB match"
+            run.failed += 1
+            return
+        movie = session.scalar(select(Movie).where(Movie.tmdb_id == tmdb_id))
+        created = movie is None
+        if movie is None:
+            movie = Movie(tmdb_id=tmdb_id, title=rec.raw_title, year=rec.raw_year)
+            session.add(movie)
+        if not movie.source_title:
+            movie.source_title, movie.source_year = rec.raw_title, rec.raw_year
+        # Re-pointing a force_match: detach the record from its previous movie.
+        rec.movie_id = None
+        session.flush()
+        if rec.source == "letterboxd" and not movie.letterboxd_slug:
+            clash = session.scalar(select(Movie).where(Movie.letterboxd_slug == rec.external_id))
+            if clash is not None and clash.id != movie.id:
+                clash.letterboxd_slug = None
+                session.flush()
+            movie.letterboxd_slug = rec.external_id
+            movie.letterboxd_id = (rec.payload_json or {}).get("letterboxd_id")
+        if lb_rating is not None:
+            movie.letterboxd_rating = lb_rating
+        movie.match_confidence = confidence
+        ensure_engagement(movie, rec.source)
+        if movie.enriched_at is None and self.tmdb is not None:
+            apply_tmdb(session, movie, self.tmdb.movie(tmdb_id), self.genre_cache)
+        session.flush()
+        rec.movie_id = movie.id
+        rec.status = "matched"
+        rec.error = None
+        if created:
+            run.added += 1
+        else:
+            run.updated += 1
+
+    def _refresh(self, session: Session, run: SyncRun) -> None:
+        """Re-fetch TMDB data for the stalest films (ratings and votes drift over time)."""
+        if self.tmdb is None:
+            return
+        cutoff = utcnow() - timedelta(hours=12)
+        movies = list(
+            session.scalars(
+                select(Movie)
+                .where(
+                    Movie.tmdb_id.is_not(None), or_(Movie.enriched_at.is_(None), Movie.enriched_at < cutoff)
+                )
+                .order_by(Movie.enriched_at.is_not(None), Movie.enriched_at)
+                .limit(self.settings.tmdb_refresh_batch)
+            )
+        )
+        for i, movie in enumerate(movies, 1):
+            try:
+                assert movie.tmdb_id is not None
+                apply_tmdb(session, movie, self.tmdb.movie(movie.tmdb_id), self.genre_cache)
+                run.updated += 1
+            except TMDBError as exc:
+                if "API key" in str(exc):
+                    raise
+                log.warning("refresh failed for tmdb %s: %s", movie.tmdb_id, exc)
+                run.failed += 1
+            if i % 25 == 0:
+                session.commit()
+        session.commit()
+
+    def _expire_stale(self, session: Session) -> None:
+        """Clear TMDB data that couldn't be refreshed within TMDB_MAX_AGE (TMDB-1).
+
+        The film drops out of the lists until a later refresh succeeds; ids and source facts stay.
+        """
+        cutoff = utcnow() - TMDB_MAX_AGE
+        stale = list(session.scalars(select(Movie).where(Movie.enriched_at < cutoff)))
+        for movie in stale:
+            clear_tmdb(movie)
+        if stale:
+            log.warning(
+                "cleared TMDB data for %s films not refreshed in %s days", len(stale), TMDB_MAX_AGE.days
+            )
+        session.commit()
+
+    def _apply_overrides(self, session: Session) -> None:
+        specs = load_yaml_overrides(self.settings.seed_overrides_path)
+        session.execute(update(Movie).values(is_excluded=False))
+        for spec in specs:
+            try:
+                self._apply_override(session, spec)
+            except Exception as exc:
+                log.warning("override %s failed: %s", spec, exc)
+        session.commit()
+
+    def _movie_for(self, session: Session, spec: OverrideSpec) -> Movie | None:
+        if spec.tmdb_id:
+            return session.scalar(select(Movie).where(Movie.tmdb_id == spec.tmdb_id))
+        if spec.external_id:
+            rec = session.scalar(select(SourceRecord).where(SourceRecord.external_id == spec.external_id))
+            if rec is not None and rec.movie_id:
+                return session.get(Movie, rec.movie_id)
+        return None
+
+    def _apply_override(self, session: Session, spec: OverrideSpec) -> None:
+        if spec.action == "exclude":
+            movie = self._movie_for(session, spec)
+            if movie is not None:
+                movie.is_excluded = True
+            if spec.external_id:
+                session.execute(
+                    update(SourceRecord)
+                    .where(SourceRecord.external_id == spec.external_id)
+                    .values(status="ignored")
+                )
+        elif spec.action == "add":
+            movie = self._movie_for(session, spec)
+            if movie is None:
+                movie = Movie(tmdb_id=spec.tmdb_id, title=f"TMDB {spec.tmdb_id}", match_confidence="manual")
+                session.add(movie)
+                if self.tmdb is not None:
+                    assert spec.tmdb_id is not None
+                    apply_tmdb(session, movie, self.tmdb.movie(spec.tmdb_id), self.genre_cache)
+            ensure_engagement(movie, "manual")
+        elif spec.action == "set_field":
+            movie = self._movie_for(session, spec)
+            if movie is None or spec.field is None:
+                return
+            if spec.field == "engagement_date":
+                eng = ensure_engagement(movie, "manual")
+                eng.engagement_date = date.fromisoformat(str(spec.value))
+                eng.engagement_date_source = "manual"
+            else:
+                setattr(movie, spec.field, coerce(spec.field, spec.value))
+
+    def _classify_and_date(self, session: Session) -> None:
+        """Runs before overrides, so set_field overrides on these columns win."""
+        indie, majors = self.settings.indie_distributor_list, self.settings.major_studio_list
+        today = date.today()
+        for movie in session.scalars(select(Movie)):
+            movie.is_foreign = is_foreign(movie.original_language, movie.origin_countries or [])
+            movie.is_independent = is_independent(
+                movie.keywords or [], movie.production_companies or [], indie, majors
+            )
+            stand_in = movie.us_release_date or movie.release_date
+            for eng in movie.engagements:
+                if eng.engagement_date_source != "manual":
+                    eng.engagement_date = stand_in
+                    eng.engagement_date_source = (
+                        "us_release" if movie.us_release_date else ("release" if movie.release_date else None)
+                    )
+                eng.is_current = bool(eng.engagement_date and today - eng.engagement_date <= CURRENT_WINDOW)
+        session.commit()
+
+    def _finish(self, session: Session) -> None:
+        mean = session.scalar(
+            select(func.avg(Movie.tmdb_rating)).where(Movie.tmdb_rating.is_not(None), Movie.tmdb_votes > 0)
+        )
+        set_state(session, MEAN_RATING_KEY, f"{mean:.4f}" if mean is not None else None)
+        set_state(session, CATALOG_VERSION_KEY, datetime.now().isoformat(timespec="seconds"))
+        session.commit()
+
+
+def build_pipeline(
+    session_factory, settings: Settings | None = None, with_source: bool = True
+) -> SyncPipeline:
+    from .sources.http import PoliteClient
+    from .sources.letterboxd import LetterboxdListSource
+
+    settings = settings or get_settings()
+    source = None
+    if with_source:
+        client = PoliteClient(settings.user_agent, settings.letterboxd_request_delay)
+        source = LetterboxdListSource(settings.letterboxd_list_url, client)
+    tmdb = (
+        TMDBClient(settings.tmdb_api_key, settings.user_agent, settings.tmdb_request_delay)
+        if settings.tmdb_api_key
+        else None
+    )
+    if tmdb is None:
+        log.warning("TMDB_API_KEY not set: films will be matched via Letterboxd but not enriched")
+    return SyncPipeline(session_factory, source, tmdb, settings)

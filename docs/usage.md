@@ -1,0 +1,259 @@
+# Usage
+
+How to get the credentials CineFeedarr needs, configure it, build and view the site on your own machine, publish it to Azure Static Web Apps, and connect Radarr. To publish somewhere other than Azure, see [hosting.md](hosting.md).
+
+- [1. Get credentials](#1-get-credentials)
+  - [TMDB API key](#tmdb-api-key)
+  - [Build token](#build-token)
+  - [Static Web Apps deployment token](#static-web-apps-deployment-token)
+- [2. Build and view the site locally](#2-build-and-view-the-site-locally)
+- [3. Commands](#3-commands)
+- [4. Configuration reference](#4-configuration-reference)
+  - [Core and build](#core-and-build)
+  - [Sources and TMDB](#sources-and-tmdb)
+  - [Lists and ranking](#lists-and-ranking)
+- [5. Publish to Azure Static Web Apps](#5-publish-to-azure-static-web-apps)
+  - [Create the Static Web App](#create-the-static-web-app)
+  - [Add the GitHub secrets](#add-the-github-secrets)
+  - [First deploy](#first-deploy)
+  - [Bind cinefeedarr.app](#bind-cinefeedarrapp)
+  - [TMDB logo](#tmdb-logo)
+- [6. Add a list to Radarr](#6-add-a-list-to-radarr)
+- [7. Day-to-day maintenance](#7-day-to-day-maintenance)
+  - [Fixing a film](#fixing-a-film)
+  - [Checking build health](#checking-build-health)
+  - [Recovering the database](#recovering-the-database)
+
+## 1. Get credentials
+
+Only the TMDB key is needed to build the site locally. The other two are for the live site.
+
+| Credential | Needed for | Where it goes |
+| --- | --- | --- |
+| TMDB API key or read access token | Ratings, votes, genres, posters (required) | `TMDB_API_KEY` in `.env`; GitHub secret `TMDB_API_KEY` |
+| Build token | Downloading the live database (`fetch-db`) | `BUILD_TOKEN` in `.env`; GitHub secret `BUILD_TOKEN`; Static Web Apps app setting `BUILD_TOKEN` |
+| Static Web Apps deployment token | Publishing (`deploy`) | GitHub secret `SWA_DEPLOYMENT_TOKEN`; `.env` only if you deploy by hand |
+
+### TMDB API key
+
+TMDB's API is free for non-commercial use, with attribution. The site already shows the required attribution on every page and in its JSON.
+
+1. Create a free account at [themoviedb.org](https://www.themoviedb.org/signup) and confirm your email.
+2. On a desktop browser, open **Settings → API** ([themoviedb.org/settings/api](https://www.themoviedb.org/settings/api)). TMDB notes that the registration pages aren't built for mobile.
+3. Request a key and accept the [terms of use](https://www.themoviedb.org/api-terms-of-use).
+4. The API page then shows two credentials. Either works; paste one into `TMDB_API_KEY`:
+   - **API Key**: a short hex string, sent as the `api_key` query parameter.
+   - **API Read Access Token**: a long token starting with `eyJ`, sent as an `Authorization: Bearer` header. TMDB recommends this one.
+
+   CineFeedarr detects which one you gave it from the `eyJ` prefix. Both give the same access.
+
+References: [TMDB getting started](https://developer.themoviedb.org/docs/getting-started), [authentication](https://developer.themoviedb.org/docs/authentication-application), [FAQ](https://developer.themoviedb.org/docs/faq).
+
+### Build token
+
+A long random value you make yourself. The live Function only hands its database to requests that send it:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Set the same value in all three places listed above. Anyone with it can download the database, so share it only with people who build the site.
+
+### Static Web Apps deployment token
+
+In the Azure portal, open the Static Web App and choose **Manage deployment token** on its Overview page. Copy the token into the GitHub secret `SWA_DEPLOYMENT_TOKEN`. **Reset** there invalidates the old one.
+
+## 2. Build and view the site locally
+
+You need Python 3.11 or newer and a TMDB key. Nothing else is required: `preview` answers the Function's routes itself, so you don't need Azure tools or Node.js.
+
+1. Install Python 3.11 or newer, then create and activate a virtual environment:
+
+   ```bash
+   python -m venv .venv
+   .venv\Scripts\activate          # Windows
+   source .venv/bin/activate       # macOS and Linux
+   ```
+
+2. Install the dependencies:
+
+   ```bash
+   pip install -r requirements-dev.txt
+   ```
+
+3. Copy `.env.example` to `.env` and set `TMDB_API_KEY`.
+
+4. Get the database. If you have the build token, set `BUILD_TOKEN` in `.env` and download the live one:
+
+   ```bash
+   python -m cinefeedarr fetch-db
+   ```
+
+   Otherwise skip this step: the next one then builds the database from scratch, which takes about an hour.
+
+5. Update the database:
+
+   ```bash
+   python -m cinefeedarr sync          # or: sync --full to re-read every page of the list
+   ```
+
+   From scratch, `sync` reads one Letterboxd page per film (about 2,000) at one request per second and fetches each film from TMDB. After that it only reads pages for new films.
+
+6. Build the site into `dist/`:
+
+   ```bash
+   python -m cinefeedarr build
+   ```
+
+7. View it:
+
+   ```bash
+   python -m cinefeedarr preview
+   ```
+
+   Then open `http://localhost:8000`. Explore, custom feeds and `/api/v1/movies` work too. Press Ctrl+C to stop.
+
+Feed URLs and links in a local build start with `PUBLIC_BASE_URL` (`http://localhost:8000` by default), so Radarr on the same machine can use them while `preview` runs. To reach `preview` from other machines, run it with `--host 0.0.0.0` and build with `PUBLIC_BASE_URL` set to an address they can reach.
+
+## 3. Commands
+
+Every command is `python -m cinefeedarr <command>`. The build workflow only calls these, so anything it does you can repeat locally.
+
+| Command | What it does |
+| --- | --- |
+| `fetch-db` | Downloads the live database from `SITE_URL/api/internal/catalog-db` with `BUILD_TOKEN`, checks it's valid SQLite and passes an integrity check, then replaces the local database (keeping the old one as `.bak`). If the token is missing or the download fails, it says why, leaves the local database alone and exits successfully, so `sync` carries on. Add `--strict` to fail instead. |
+| `sync` | Incremental sync: new films from the list, TMDB enrichment, a refresh of the 300 stalest films, classification and overrides. `--full` re-reads every page of the list; `--refresh` only refreshes TMDB data and applies overrides. Fails when a source fails or answers with a bot challenge. |
+| `build` | Renders the site into `dist/site/` and bundles the Function with a read-only copy of the database into `dist/api/`. Refuses to build an empty catalog unless you add `--allow-empty`. A failed build leaves the previous `dist/` as it was. |
+| `preview` | Serves `dist/` at `http://localhost:8000` the way Static Web Apps does, including the Function's routes. `--port` and `--host` change the address. |
+| `deploy` | Uploads `dist/site` and `dist/api` to Azure Static Web Apps with the Static Web Apps CLI (run through `npx`, so it needs Node.js 18 or newer) and `SWA_DEPLOYMENT_TOKEN`. `--dry-run` prints the command instead. |
+| `init-db` | Creates or migrates the database and adds the default presets. Every other command that opens the database does this itself. |
+
+## 4. Configuration reference
+
+All configuration comes from environment variables. Locally, the commands also read a `.env` file; [.env.example](../.env.example) lists the common variables. Names are case-insensitive.
+
+### Core and build
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DATABASE_URL` | `sqlite:///./data/cinefeedarr.db` | The working SQLite database. |
+| `PUBLIC_BASE_URL` | `http://localhost:8000` | Base URL written into pages, feeds and JSON. The scheduled build sets `https://cinefeedarr.app`. |
+| `DIST_DIR` | `dist` | Where `build` writes and `preview` and `deploy` read. |
+| `SITE_URL` | `https://cinefeedarr.app` | The live site `fetch-db` downloads from. |
+| `BUILD_TOKEN` | empty | Shared secret for the database download. |
+| `SWA_DEPLOYMENT_TOKEN` | empty | Static Web Apps deployment token for `deploy`. |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
+
+### Sources and TMDB
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `TMDB_API_KEY` | empty | v3 API key or read access token. Without it, films are matched but not enriched, and only enriched films are listed. |
+| `TMDB_REQUEST_DELAY` | `0.05` | Seconds between TMDB calls (20/s at most; TMDB's limit is around 40/s). |
+| `TMDB_REFRESH_BATCH` | `300` | Films whose TMDB data is refreshed per sync, oldest first. |
+| `LETTERBOXD_LIST_URL` | the rundmc Angelika list | Source list. Any public Letterboxd list in the same format works. |
+| `LETTERBOXD_REQUEST_DELAY` | `1.0` | Seconds between Letterboxd requests. |
+| `USER_AGENT` | `CineFeedarr/0.1 (...)` | Identifies the scraper. |
+
+### Lists and ranking
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ACCLAIM_MIN_RATING` | `7.0` | TMDB rating that counts as acclaimed. |
+| `ACCLAIM_MIN_VOTES` | `500` | Minimum TMDB votes that counts as acclaimed. |
+| `WEIGHTED_RATING_PRIOR_VOTES` | `1000` | Vote prior *m* in the weighted rating; see [development.md](development.md#8-filter-rank-and-render-build-and-function). |
+| `INDIE_DISTRIBUTORS` | empty | Comma-separated companies to count as independent or specialty labels. |
+| `MAJOR_STUDIOS` | empty | Comma-separated companies to count as major studios. |
+| `INDIE_LISTS_MODE` | `extend` | `extend` adds the two lists above to the built-in ones; `replace` uses only yours. |
+| `API_PAGE_DEFAULT`, `API_PAGE_MAX` | `50`, `200` | Default and largest page size of `/api/v1/movies`. |
+| `FEED_MAX` | `1000` | Most items in one custom feed. |
+| `SEED_OVERRIDES_PATH` | `data/overrides.yaml` | Manual corrections file. |
+
+Indie list changes apply on the next sync. The thresholds, page sizes and base URL apply on the next build; `build` writes them into `dist/api/settings.json` so the Function uses the same values.
+
+## 5. Publish to Azure Static Web Apps
+
+The Free plan covers everything CineFeedarr needs: static hosting, one managed Function, two custom domains with free certificates, 100 GB of bandwidth a month and 250 MB per deployment. A build of the full Angelika catalog is about 15 MB.
+
+### Create the Static Web App
+
+1. In the [Azure portal](https://portal.azure.com), choose **Create a resource → Static Web App**.
+2. Pick a resource group, name it (for example `cinefeedarr`), choose the **Free** plan and a region.
+3. Under **Deployment details**, choose **Other**. The repository's own workflow deploys with a token, so Azure doesn't need to create one.
+4. Create it. Open the application overview and select **Manage deployment token** and copy the token. Use this as the value for SWA_DEPLOYMENT_TOKEN.
+5. Under **Settings → Environment variables** (production), add `BUILD_TOKEN` with your build token. The Function reads it to protect the database download.
+
+With the Azure CLI instead:
+
+```bash
+az staticwebapp create -n cinefeedarr -g cinefeedarr --location eastus2 --sku Free
+az staticwebapp secrets list -n cinefeedarr -g cinefeedarr --query "properties.apiKey" -o tsv
+az staticwebapp appsettings set -n cinefeedarr -g cinefeedarr --setting-names BUILD_TOKEN=<token>
+```
+
+### Add the GitHub secrets
+
+In the repository's **Settings → Secrets and variables → Actions**, add these repository secrets:
+
+| Secret | Value |
+| --- | --- |
+| `TMDB_API_KEY` | Your TMDB credential |
+| `BUILD_TOKEN` | The build token (the same value as the app setting) |
+| `SWA_DEPLOYMENT_TOKEN` | The deployment token |
+
+### First deploy
+
+Run the **Build and deploy** workflow from the Actions tab and tick **Re-scan every page of the source list**. On the first run `fetch-db` finds no live database, so `sync` builds one from scratch (about an hour), then `build` and `deploy` publish the site. After that the workflow runs daily at 06:00 UTC and does a full re-scan on Sundays at 07:00 UTC.
+
+### Bind cinefeedarr.app
+
+1. In the Static Web App, open **Custom domains → Add → Custom domain on other DNS**.
+2. For the apex `cinefeedarr.app`, choose **TXT** validation. Add the TXT record it shows at your DNS provider, then an `ALIAS`, `ANAME` or flattened `CNAME` record pointing at the app's `*.azurestaticapps.net` host name. If your DNS provider has none of those, use an A record to the address the portal shows.
+3. Optionally add `www.cinefeedarr.app` as a `CNAME` to the same host name.
+4. Azure issues and renews the certificates for free once validation passes.
+
+The workflow already builds with `PUBLIC_BASE_URL=https://cinefeedarr.app` and `SITE_URL=https://cinefeedarr.app`. Until the domain is bound, set both to the `*.azurestaticapps.net` address in [build.yml](../.github/workflows/build.yml).
+
+### TMDB logo
+
+The footer shows TMDB's "Alt short (blue)" logo next to the attribution notice (TMDB-2). It's bundled as `cinefeedarr/static/tmdb-logo.svg`, taken from TMDB's [logos and attribution page](https://www.themoviedb.org/about/logos-attribution?language=en-US); see [development.md](development.md#design-notes) before changing it.
+
+## 6. Add a list to Radarr
+
+1. In Radarr, open **Settings → Lists** and click **+**.
+2. Choose a list type and paste the URL. The home page and each list's page have copy buttons.
+   - **StevenLu Custom**: `https://cinefeedarr.app/feeds/angelika-top-100.json`. Matches by IMDb id, so it's the more reliable choice.
+   - **RSS List**: `https://cinefeedarr.app/feeds/angelika-top-100.rss`. Radarr reads `Title (Year)` from each item.
+3. Choose a root folder and quality profile, set **Monitor** and **Search on Add** as you like, and save.
+
+The other lists are `angelika-90s-2000s`, `angelika-last-5-years` and `angelika-foreign-indie`. For your own filter, build it on the **Explore** page and copy the feed URL it shows, or write one by hand, for example `/feeds/custom.json?min_rating=7.5&genres=drama&year_from=1990`. Add `preset=angelika-top-100` to filter inside a list. All parameters are in [api.md](api.md#filter-parameters).
+
+Every list also has **Download** buttons that save it as `cinefeedarr-<list>-<date>.rss` or `.json`, for importing by file.
+
+## 7. Day-to-day maintenance
+
+### Fixing a film
+
+When a film is matched wrong, missing or shouldn't be listed, add an override to [data/overrides.yaml](../data/overrides.yaml) in a pull request. Overrides are applied after every sync, so the next scheduled build picks it up; run the workflow by hand to apply it sooner.
+
+```yaml
+- action: force_match        # use this TMDB film for a Letterboxd slug
+  external_id: another-world-2025-2
+  tmdb_id: 123456
+- action: exclude            # hide a film everywhere
+  tmdb_id: 123456
+- action: set_field          # change one field
+  tmdb_id: 76
+  field: engagement_date     # or title, imdb_id, year, original_language, tmdb_rating,
+  value: 1995-01-27          #    tmdb_votes, is_foreign, is_independent
+- action: add                # a film missing from the source
+  tmdb_id: 76
+```
+
+### Checking build health
+
+The workflow's logs show each command's output. The About page and `/data/v1/status.json` list the last 10 sync runs with their counts and errors. A failed sync or build stops the workflow before `deploy`, so the live site keeps its last good version. Films that couldn't be matched stay in `source_records` with `status = 'unmatched'` and are retried on the next sync; fix persistent ones with a `force_match` override.
+
+### Recovering the database
+
+If the live database is ever lost or damaged, `fetch-db` reports it and leaves the runner without a database, so the next `sync` rebuilds it from scratch. Run the workflow with **Re-scan every page of the source list** to do that on purpose.

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Open data · CineFeedarr{% endblock %}
+{% block content %}
+<section class="narrow">
+<h1>Open data</h1>
+<p>Every list is available as a Radarr feed, a download and open JSON. No account or key is needed. Responses allow
+  cross-origin GET requests. Film entries carry facts and ids only: the source list's title and year, the engagement date (when it played),
+  CineFeedarr's foreign and independent labels, the lists a film is in, and its TMDB and IMDb ids. Look up ratings,
+  posters and other details with TMDB itself.</p>
+
+<h2>Radarr feeds</h2>
+<table>
+  <thead><tr><th>Address</th><th>Use</th></tr></thead>
+  <tbody>
+  {% for p in presets %}
+    <tr><td><code>{{ base_url }}/feeds/{{ p.slug }}.rss</code><br><code>{{ base_url }}/feeds/{{ p.slug }}.json</code></td><td>{{ p.name }}</td></tr>
+  {% endfor %}
+    <tr><td><code>{{ base_url }}/feeds/custom.rss?…</code><br><code>{{ base_url }}/feeds/custom.json?…</code></td><td>Any filter below, optionally on top of a list with <code>preset=&lt;slug&gt;</code>. Build one on the <a href="/explore/">Explore</a> page.</td></tr>
+  </tbody>
+</table>
+<p class="muted">Use the <code>.rss</code> address with Radarr's <strong>RSS List</strong> and the <code>.json</code> address with <strong>StevenLu Custom</strong>.</p>
+
+<h2>JSON files</h2>
+<p>Rebuilt daily under <code>/data/v1/</code>:</p>
+<ul>
+  <li><a href="/data/v1/movies.json"><code>movies.json</code></a>: every listed film.</li>
+  <li><a href="/data/v1/presets.json"><code>presets.json</code></a>: the lists, their filters and feed addresses.</li>
+  <li><code>presets/&lt;slug&gt;.json</code>: the films in one list, in list order.</li>
+  <li><a href="/data/v1/genres.json"><code>genres.json</code></a>: genre names you can use as filters.</li>
+  <li><a href="/data/v1/status.json"><code>status.json</code></a>: last build, catalog size and recent sync runs.</li>
+</ul>
+
+<h2>Filtered film list</h2>
+<pre><code>curl "{{ base_url }}/api/v1/movies?min_rating=7.5&amp;genres=drama&amp;year_from=1990&amp;year_to=1999"</code></pre>
+<p>Parameters: <code>date_from</code>, <code>date_to</code>, <code>last_years</code>, <code>year_from</code>, <code>year_to</code>,
+  <code>min_rating</code>, <code>max_rating</code>, <code>min_votes</code>, <code>genres</code>, <code>genre_mode</code> (any or all),
+  <code>exclude_genres</code>, <code>language</code>, <code>exclude_language</code>, <code>country</code>, <code>foreign</code>,
+  <code>independent</code>, <code>foreign_or_independent</code>, <code>acclaimed</code>, <code>q</code>, <code>sort</code>,
+  <code>preset</code>, <code>limit</code> (up to {{ settings.api_page_max }}) and <code>offset</code>. Unknown parameters are rejected with a 422 problem response.
+  Filters and sorting use TMDB data; results don't include it.</p>
+<p>The full reference is in the project's API guide.</p>
+</section>
+{% endblock %}

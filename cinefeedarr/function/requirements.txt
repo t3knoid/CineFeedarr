@@ -1,0 +1,5 @@
+# Installed by Azure Static Web Apps when it builds the managed Function (Python 3.11).
+azure-functions
+sqlalchemy>=2.0
+pydantic-settings>=2.4
+jinja2>=3.1

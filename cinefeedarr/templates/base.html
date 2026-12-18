@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}CineFeedarr{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css?v={{ version }}">
+  <meta name="description" content="Explore curated collections of critically acclaimed, independent and international films, and import them into Radarr.">
+  <link rel="alternate" type="application/rss+xml" title="CineFeedarr: Top 100 at Angelika NYC" href="{{ base_url }}/feeds/angelika-top-100.rss">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/">Cine<span>Feedarr</span></a>
+    <nav>
+      <a href="/">Lists</a>
+      <a href="/explore/">Explore</a>
+      <a href="/data/">Data</a>
+      <a href="/about/">About</a>
+    </nav>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="site-footer">
+    <p>CineFeedarr: discover great films, build a better Radarr library.
+      Angelika collection source: <a href="https://letterboxd.com/rundmc/list/angelika-film-center-ny-openings/">Angelika Film Center NY openings</a> by rundmc on Letterboxd.</p>
+    <p class="tmdb">
+      <a href="https://www.themoviedb.org/" class="tmdb-logo">{% if tmdb_logo %}<img src="{{ tmdb_logo }}" alt="TMDB" width="92" height="12">{% else %}TMDB{% endif %}</a>
+      {{ tmdb_notice }}</p>
+    <p>Not affiliated with Radarr, Letterboxd or any cinema, festival or label whose films it lists. Non-commercial. Built {{ build_date }}.</p>
+  </footer>
+  <script>
+    document.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-copy]");
+      if (!btn) return;
+      navigator.clipboard.writeText(btn.getAttribute("data-copy")).then(function () {
+        var old = btn.textContent; btn.textContent = "Copied"; setTimeout(function () { btn.textContent = old; }, 1500);
+      });
+    });
+  </script>
+</body>
+</html>

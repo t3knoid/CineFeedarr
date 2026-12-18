@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Explore · CineFeedarr{% endblock %}
+{% block head %}<script src="/static/htmx.min.js?v=2.0.4" defer></script>{% endblock %}
+{% block content %}
+<h1>Explore</h1>
+<p class="muted">Build your own list. Results and feed URLs update as you change the filters. Acclaim defaults
+  (TMDB {{ settings.acclaim_min_rating }}+ with {{ settings.acclaim_min_votes }}+ votes) apply unless you set rating or votes, or untick “Acclaimed only”.</p>
+
+<noscript><p class="notice">Explore needs JavaScript. The <a href="/">lists</a> and the <a href="/data/">open data</a> work without it.</p></noscript>
+
+<form class="filters" id="explore" method="get" action="/explore/"
+      hx-get="/api/explore" hx-target="#results" hx-trigger="load, change delay:300ms, submit" hx-swap="innerHTML">
+  <input type="hidden" name="page" value="1">
+  <fieldset>
+    <legend>Engagement date</legend>
+    <label>From <input type="date" name="date_from" value="{{ query.date_from or '' }}"></label>
+    <label>To <input type="date" name="date_to" value="{{ query.date_to or '' }}"></label>
+    <label>Last N years <input type="number" name="last_years" min="1" max="50" value="{{ query.last_years or '' }}"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Release year</legend>
+    <label>From <input type="number" name="year_from" min="1880" max="2100" value="{{ query.year_from or '' }}"></label>
+    <label>To <input type="number" name="year_to" min="1880" max="2100" value="{{ query.year_to or '' }}"></label>
+  </fieldset>
+  <fieldset>
+    <legend>TMDB</legend>
+    <label>Min rating <input type="number" name="min_rating" step="0.1" min="0" max="10" value="{{ query.min_rating or '' }}"></label>
+    <label>Min votes <input type="number" name="min_votes" min="0" value="{{ query.min_votes or '' }}"></label>
+    <label class="check"><input type="hidden" name="acclaimed" value="false">
+      <input type="checkbox" name="acclaimed" value="true" {% if query.get('acclaimed', 'true') != 'false' %}checked{% endif %}> Acclaimed only</label>
+  </fieldset>
+  <fieldset>
+    <legend>Genres</legend>
+    {% set chosen = (query.genres or '').split(',') %}
+    <select name="genres" multiple size="6">
+      {% for g in genres %}<option value="{{ g.name }}" {% if g.name in chosen %}selected{% endif %}>{{ g.name }} ({{ g.count }})</option>{% endfor %}
+    </select>
+    <label><select name="genre_mode">
+      <option value="any" {% if query.genre_mode != 'all' %}selected{% endif %}>Any of these</option>
+      <option value="all" {% if query.genre_mode == 'all' %}selected{% endif %}>All of these</option>
+    </select></label>
+  </fieldset>
+  <fieldset>
+    <legend>Origin</legend>
+    <label class="check"><input type="checkbox" name="foreign" value="true" {% if query.foreign == 'true' %}checked{% endif %}> Foreign</label>
+    <label class="check"><input type="checkbox" name="independent" value="true" {% if query.independent == 'true' %}checked{% endif %}> Independent</label>
+    <label class="check"><input type="checkbox" name="foreign_or_independent" value="true" {% if query.foreign_or_independent == 'true' %}checked{% endif %}> Foreign or independent</label>
+    <label>Language <input type="text" name="language" placeholder="fr,ko" value="{{ query.language or '' }}" size="8"></label>
+    <label>Country <input type="text" name="country" placeholder="FR,JP" value="{{ query.country or '' }}" size="8"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Search and sort</legend>
+    <label>Title <input type="search" name="q" value="{{ query.q or '' }}"></label>
+    <label>Sort <select name="sort">
+      {% for f in sort_fields %}
+        <option value="-{{ f }}" {% if query.get('sort', '-weighted_rating') == '-' ~ f %}selected{% endif %}>{{ f.replace('_', ' ') }} ↓</option>
+        <option value="{{ f }}" {% if query.get('sort') == f %}selected{% endif %}>{{ f.replace('_', ' ') }} ↑</option>
+      {% endfor %}
+    </select></label>
+    <button type="submit">Apply</button>
+    <a class="button secondary" href="/explore/">Reset</a>
+  </fieldset>
+</form>
+
+<div id="results" aria-live="polite">
+  <p class="muted">Loading…</p>
+</div>
+<script>
+  // The page is static: fill the form from the address bar so shared Explore links keep their filters.
+  (function () {
+    var form = document.getElementById("explore");
+    var params = new URLSearchParams(location.search);
+    var multi = {genres: 1, exclude_genres: 1};
+    params.forEach(function (value, key) {
+      var fields = form.querySelectorAll('[name="' + key + '"]');
+      fields.forEach(function (el) {
+        if (el.type === "checkbox") { el.checked = value.split(",").indexOf(el.value) !== -1 || value === el.value; }
+        else if (el.type === "hidden" && key !== "page") { /* the acclaimed fallback stays */ }
+        else if (el.tagName === "SELECT" && el.multiple && multi[key]) {
+          var wanted = value.split(",");
+          Array.prototype.forEach.call(el.options, function (o) { if (wanted.indexOf(o.value) !== -1) o.selected = true; });
+        } else { el.value = value; }
+      });
+    });
+    form.addEventListener("change", function () { form.elements.page.value = "1"; });
+  })();
+</script>
+{% endblock %}

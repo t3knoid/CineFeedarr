@@ -1,0 +1,51 @@
+{% macro feed_box(feeds, title="Radarr feeds") %}
+<div class="feed-box">
+  <div class="feed-row">
+    <span class="tag">RSS List</span>
+    <code>{{ feeds.rss }}</code>
+    <button type="button" data-copy="{{ feeds.rss }}">Copy</button>
+    <a class="button secondary" href="{{ feeds.download_rss }}" download="{{ feeds.file_rss }}">Download</a>
+  </div>
+  <div class="feed-row">
+    <span class="tag">StevenLu JSON</span>
+    <code>{{ feeds.json }}</code>
+    <button type="button" data-copy="{{ feeds.json }}">Copy</button>
+    <a class="button secondary" href="{{ feeds.download_json }}" download="{{ feeds.file_json }}">Download</a>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro radarr_steps() %}
+<details class="steps">
+  <summary>Add this list to Radarr</summary>
+  <ol>
+    <li>In Radarr, open <strong>Settings → Lists</strong> and click <strong>+</strong>.</li>
+    <li>Choose <strong>RSS List</strong> and paste the RSS URL, or choose <strong>StevenLu Custom</strong> and paste the JSON URL. The JSON feed matches by IMDb id and is the more reliable of the two.</li>
+    <li>Pick a root folder and quality profile, set <strong>Monitor</strong> and <strong>Search on Add</strong> as you like, then save.</li>
+    <li>Radarr re-reads the list on its own schedule; CineFeedarr rebuilds its lists daily.</li>
+  </ol>
+</details>
+{% endmacro %}
+
+{% macro movie_card(m, rank=None) %}
+<a class="card" href="/movies/{{ m.tmdb_id }}/">
+  {% if m.poster_url %}<img src="{{ m.poster_url }}" alt="" loading="lazy">{% else %}<div class="noposter">{{ m.title }}</div>{% endif %}
+  <div class="card-body">
+    <div class="card-title">{% if rank %}<span class="rank">{{ rank }}</span>{% endif %}{{ m.title }}{% if m.year %} <span class="muted">({{ m.year }})</span>{% endif %}</div>
+    <div class="card-meta">
+      {% if m.tmdb_rating is not none %}<span class="rating">★ {{ "%.1f"|format(m.tmdb_rating) }}</span> <span class="muted">{{ "{:,}".format(m.tmdb_votes or 0) }} votes</span>{% endif %}
+    </div>
+    <div class="card-genres muted">{{ m.genres|map(attribute="name")|join(", ") }}</div>
+  </div>
+</a>
+{% endmacro %}
+
+{% macro pager(page, pages, href_prefix) %}
+{% if pages > 1 %}
+<nav class="pager">
+  {% if page > 1 %}<a href="{{ href_prefix }}page={{ page - 1 }}">← Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ href_prefix }}page={{ page + 1 }}">Next →</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}

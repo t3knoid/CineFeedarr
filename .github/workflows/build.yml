@@ -1,0 +1,64 @@
+name: Build and deploy
+
+# Daily incremental build and weekly full re-scan (BLD-2). Every step is a command you can run locally.
+on:
+  schedule:
+    - cron: "0 6 * * *"   # daily, incremental
+    - cron: "0 7 * * 0"   # Sundays, full re-scan of the source list
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Re-scan every page of the source list"
+        type: boolean
+        default: false
+
+# One build at a time (BLD-3); a queued run waits rather than cancelling one that is deploying.
+concurrency:
+  group: build-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DATABASE_URL: sqlite:///./data/cinefeedarr.db
+      PUBLIC_BASE_URL: https://cinefeedarr.app
+      SITE_URL: https://cinefeedarr.app
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      BUILD_TOKEN: ${{ secrets.BUILD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: pip install -r requirements.txt
+
+      # Falls back to an empty database (and so a full read of the list) if the download fails.
+      - name: Fetch the live database
+        run: python -m cinefeedarr fetch-db
+
+      - name: Sync
+        run: |
+          if [ "${{ github.event.schedule }}" = "0 7 * * 0" ] || [ "${{ inputs.full }}" = "true" ]; then
+            python -m cinefeedarr sync --full
+          else
+            python -m cinefeedarr sync
+          fi
+
+      # A failed step stops the job here, so the live site keeps its last good version (BLD-4).
+      - name: Build
+        run: python -m cinefeedarr build
+
+      - name: Deploy
+        env:
+          SWA_DEPLOYMENT_TOKEN: ${{ secrets.SWA_DEPLOYMENT_TOKEN }}
+        run: python -m cinefeedarr deploy

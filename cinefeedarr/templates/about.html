@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}About · CineFeedarr{% endblock %}
+{% block content %}
+<section class="narrow">
+<h1>About</h1>
+<p>CineFeedarr publishes curated collections of critically acclaimed, independent and international films as
+  lists Radarr can import by URL. Each film is enriched with TMDB data.</p>
+<h2>Collections</h2>
+<p><strong>Angelika Film Center, NYC:</strong> films that played their regular engagement at the Angelika,
+  18 West Houston Street, New York, since it opened in September 1989.</p>
+<h2>Sources and credits</h2>
+<ul>
+  <li>Angelika collection: <a href="https://letterboxd.com/rundmc/list/angelika-film-center-ny-openings/">Angelika Film Center NY openings</a>, curated by rundmc on Letterboxd.</li>
+  <li>Ratings, votes, genres, overviews and posters: <a href="https://www.themoviedb.org/">TMDB</a>. {{ tmdb_notice }}</li>
+</ul>
+<p>TMDB data is shown only on these pages. Feeds and open data carry facts and ids only, and TMDB data for each film is refreshed at least every six months.
+  CineFeedarr is non-commercial: no ads, fees or paid access.</p>
+<h2>How dates work</h2>
+<p>The source list doesn't record when each film played, so its “engagement date” (when it played the Angelika) is the film's US theatrical
+  (or limited) release date, falling back to its primary release date.</p>
+<h2>What counts as acclaimed</h2>
+<p>TMDB rating of {{ settings.acclaim_min_rating }} or higher with at least {{ settings.acclaim_min_votes }} votes.
+  Rankings use a weighted rating, so a film with few votes doesn't outrank a widely rated one.</p>
+<h2>Status</h2>
+<p>{{ "{:,}".format(status.movies_listed) }} films listed ({{ "{:,}".format(status.movies_tracked) }} tracked).
+  Last sync: {{ status.catalog_version or "never" }}. Built {{ build_date }}. Version {{ status.version }}.</p>
+{% if status.sync_runs %}
+<table>
+  <thead><tr><th>Started (UTC)</th><th>Mode</th><th>Status</th><th>Added</th><th>Updated</th><th>Failed</th></tr></thead>
+  <tbody>
+  {% for r in status.sync_runs %}
+    <tr><td>{{ r.started_at[:16].replace("T", " ") }}</td><td>{{ r.mode }}</td><td>{{ r.status }}</td><td>{{ r.added }}</td><td>{{ r.updated }}</td><td>{{ r.failed }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+</section>
+{% endblock %}

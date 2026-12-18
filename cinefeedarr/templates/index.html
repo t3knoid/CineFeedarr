@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "_macros.html" import feed_box, radarr_steps, movie_card %}
+{% block content %}
+<section class="hero">
+  <h1>Discover Great Films. Build a Better Radarr Library.</h1>
+  <p>Explore carefully curated collections of critically acclaimed, independent, and international films.
+    Browse, discover, and import movie lists directly into Radarr.</p>
+</section>
+
+<section class="collection">
+  <h2>Angelika Film Center, NYC</h2>
+  <p class="muted">{{ "{:,}".format(status.movies_listed) }} films that played the Angelika at 18 W Houston St since 1989,
+    rated with TMDB data. Each list is a feed Radarr can import by URL, and a file you can download.</p>
+</section>
+
+{% if not cards or status.movies_listed == 0 %}
+<p class="notice">The catalog is empty. Run <code>python -m cinefeedarr sync</code>, then build again.</p>
+{% endif %}
+
+{% for card in cards %}
+<section class="preset">
+  <div class="preset-head">
+    <h3><a href="/presets/{{ card.preset.slug }}/">{{ card.preset.name }}</a></h3>
+    <span class="count">{{ "{:,}".format(card.total) }} films</span>
+  </div>
+  <p class="muted">{{ card.preset.description }}</p>
+  <div class="strip">
+    {% for m in card.sample %}{{ movie_card(m) }}{% endfor %}
+  </div>
+  {{ feed_box(card.feeds) }}
+</section>
+{% endfor %}
+
+{{ radarr_steps() }}
+{% endblock %}

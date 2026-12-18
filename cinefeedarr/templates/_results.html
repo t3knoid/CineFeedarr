@@ -1,0 +1,11 @@
+{% from "_macros.html" import feed_box, movie_card, pager %}
+{% if error %}
+<p class="notice error">{{ error }}</p>
+{% elif result %}
+<p class="result-count"><strong>{{ "{:,}".format(result.total) }}</strong> films match.</p>
+{{ feed_box(feeds) }}
+<div class="grid">
+  {% for m in result.movies %}{{ movie_card(m) }}{% endfor %}
+</div>
+{{ pager(page, pages, "/explore/?" ~ (page_qs ~ "&" if page_qs else "")) }}
+{% endif %}
