@@ -124,12 +124,14 @@ All Letterboxd requests go through `PoliteClient` ([cinefeedarr/sources/http.py]
 
 ### 2. Match each new film to TMDB
 
-Only unmatched records, and records named in a `force_match` override, are processed. For each one, `_resolve_tmdb_id` tries these in order:
+Only unmatched records, and records named in a `force_match` override, are processed. For each one, `_match_one` takes the first of these that yields a TMDB id:
 
-1. **`force_match` override:** use the given TMDB id (`match_confidence = manual`).
+1. **`force_match` override:** use the given TMDB id (`match_confidence = manual`). `_match_one` checks this itself, and none of the steps below runs.
 2. **The Letterboxd film page** (`/film/<slug>/`): `parse_film_page` reads `<body data-tmdb-id data-tmdb-type="movie">`, the IMDb link and the Letterboxd average rating (`twitter:data2`). This covers nearly every film (`letterboxd`).
 3. **TMDB find by IMDb id**, when the page had an IMDb link but no TMDB id (`imdb`).
 4. **TMDB search** by title and year: the exact year first, then within ±1 year, then any year (`search`).
+
+Steps 2–4 are `_resolve_tmdb_id`, which `_match_one` calls only when there is no override.
 
 If nothing matches, the record stays `unmatched`, gets `error = "no TMDB match"`, and is retried on the next sync. A network error also leaves it unmatched. A 401 from TMDB, meaning a bad API key, stops the whole sync.
 
