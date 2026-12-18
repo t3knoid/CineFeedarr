@@ -67,12 +67,51 @@ Static Web Apps runs the Function on its managed Python 3.11 runtime (`"apiRunti
 
 | Limit | Free plan | CineFeedarr |
 | --- | --- | --- |
-| Size of one deployment | 250 MB | About 15 MB for the full Angelika catalog (about 2,000 film pages, feeds, JSON and the database) |
+| Size of one deployment | 250 MB | About 40 MB for the full Angelika catalog: about 8 MB of site (about 1,700 pages, feeds and JSON) and 32 MB of Function, mostly its Python packages |
 | Bandwidth | 100 GB a month | Pages and feeds are small; posters come from TMDB |
 | Custom domains | 2, with free certificates | `cinefeedarr.app`, and optionally `www` |
 | Managed Functions | Included | One |
 
 See [Static Web Apps quotas](https://learn.microsoft.com/azure/static-web-apps/quotas) and [plans](https://learn.microsoft.com/azure/static-web-apps/plans) for the current figures.
+
+## Rate limiting the Function
+
+The Function is the only part of the site that costs work per request. Cloudflare limits how often one IP address can call it. Static pages, the preset feeds and `/data/v1` files aren't limited; they're served from Azure's edge.
+
+This is a rate limit, not a bot check: Radarr and other apps can still use every feed and endpoint without keys or challenges (see [requirements](requirements.md#decisions-from-review)).
+
+### Turn on the Cloudflare proxy
+
+Rate limiting only works on traffic that passes through Cloudflare. Do this only after both custom domains show **Ready** in the Static Web App's **Custom domains** page. While they're proxied, Azure can't see the `www` CNAME to validate it.
+
+1. **SSL/TLS → Overview:** set the encryption mode to **Full (strict)**. Never use Flexible: Cloudflare would call Azure over HTTP, Azure redirects to HTTPS, and the browser loops.
+2. **DNS → Records:** set the `cinefeedarr.app` and `www` CNAME records to **Proxied** (orange cloud). Leave the TXT record alone.
+3. Check that `https://cinefeedarr.app/` and `https://cinefeedarr.app/feeds/angelika-top-100.rss` still load.
+
+### Add the rule
+
+**Security → WAF → Rate limiting rules → Create rule** (one rule is included in the Free plan):
+
+| Setting | Value |
+| --- | --- |
+| Rule name | `Function rate limit` |
+| If incoming requests match | URI Path *starts with* `/api/`, **or** URI Path *equals* `/feeds/custom.rss`, **or** URI Path *equals* `/feeds/custom.json` |
+| Expression (Edit expression) | `(starts_with(http.request.uri.path, "/api/")) or (http.request.uri.path in {"/feeds/custom.rss" "/feeds/custom.json"})` |
+| With the same characteristics | IP |
+| When rate exceeds | 40 requests per 10 seconds |
+| Then take action | Block |
+| For duration | 10 seconds |
+
+If the plan doesn't allow `starts_with` or the `in` set, match **URI Path** *contains* `/api/` or *contains* `/feeds/custom.`, which covers the same requests.
+
+Why 40 per 10 seconds: Explore waits 300 ms after each change before it asks the Function (`hx-trigger="change delay:300ms"`), so even fast clicking stays near 3 requests a second; Radarr reads each custom feed once every few hours; and an app paging through `/api/v1/movies` 200 films at a time needs fewer than 10 requests for the whole catalog. `fetch-db` makes one request per build.
+
+To check it: **Security → Events** lists blocked requests. A blocked client gets HTTP 429 for 10 seconds.
+
+### Things to watch
+
+- **Certificate renewal:** Azure renews the free certificates itself. If a renewal fails while the records are proxied, Full (strict) mode makes Cloudflare refuse the expired certificate, and the site shows a 526 error. If that happens, set the records back to DNS only until the certificate is renewed.
+- **Turning the proxy off again** removes the rate limit, but nothing else breaks.
 
 ## Publishing somewhere else
 

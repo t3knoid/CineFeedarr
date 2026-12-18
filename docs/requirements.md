@@ -229,7 +229,7 @@ The local steps, as the [usage guide](usage.md#2-build-and-view-the-site-locally
 | HOST-2 | Ship a `staticwebapp.config.json` with routes, rewrites, content types, cache headers and a 404 page. | Done |
 | HOST-3 | `deploy` uploads `dist/` and the Function to Azure Static Web Apps. | Done |
 | HOST-4 | Document setting up the Static Web App, binding `cinefeedarr.app`, and the GitHub secrets the workflows need. | Done |
-| HOST-5 | Stay within the Free plan's limits: 250 MB per deployment and 100 GB of bandwidth a month. Posters load from TMDB's image servers, not from the site. | Done (a full build is about 15 MB) |
+| HOST-5 | Stay within the Free plan's limits: 250 MB per deployment and 100 GB of bandwidth a month. Posters load from TMDB's image servers, not from the site. | Done (a full build is about 40 MB, most of it the Function's Python packages) |
 | HOST-6 | Document what another host needs: static file hosting, plus somewhere to run the Function for custom feeds and the movie list. | Done |
 | HOST-7 | The Function runs on Python 3.11 (`"apiRuntime": "python:3.11"` in `staticwebapp.config.json`). The package supports Python 3.11 and newer, and CI tests on 3.11 so the shared code always runs in the Function. | Done |
 
@@ -242,7 +242,7 @@ These are targets; none have been measured on a deployed site yet.
 | Performance | Static pages and feeds are served from Azure's edge; Function responses under 1 second when warm, with cold starts of a few seconds accepted |
 | Reliability | A failed build never replaces the live site; builds are idempotent; a missing or broken database recovers through a full sync |
 | Freshness | Lists are at most a day old |
-| Security | No server-side state or user input is stored; secrets only in `.env` and GitHub secrets; the Function is read-only with validated inputs and parameterized queries |
+| Security | No server-side state or user input is stored; secrets only in `.env` and GitHub secrets; the Function is read-only with validated inputs and parameterized queries; Cloudflare limits Function requests per IP ([hosting guide](hosting.md#rate-limiting-the-function)) |
 | Compliance | TMDB's API terms (see [TMDB terms](#tmdb-terms)); polite, identified scraping that never bypasses bot protection |
 | Observability | Workflow logs; sync history in the database, on the About page and in `status.json` |
 | Quality | Python 3.11 and newer (CI on 3.11 and 3.12), ruff, pytest with no live network calls; CI on every push |
