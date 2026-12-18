@@ -173,9 +173,44 @@ Indie list changes apply on the next sync. The thresholds, page sizes and base U
 
 ## 5. Publish to Azure Static Web Apps
 
-The Free plan covers everything CineFeedarr needs: static hosting, one managed Function, two custom domains with free certificates, 100 GB of bandwidth a month and 250 MB per deployment. A build of the full Angelika catalog is about 15 MB.
+The Free plan covers everything CineFeedarr needs: static hosting, one managed Function, two custom domains with free certificates, 100 GB of bandwidth a month and 250 MB per deployment. A build of the full Angelika catalog is about 40 MB, most of it the Function's Python packages.
 
 ### Create the Static Web App
+
+There are two ways to create it: deploy the Bicep template in [azure/](../azure/), which also sets `BUILD_TOKEN` and keeps the custom domains bound; or use the portal or the Azure CLI. Use one of them, not both, so the app's settings have a single source.
+
+#### With Bicep
+
+[azure/main.bicep](../azure/main.bicep) describes the Static Web App (Free plan), its `BUILD_TOKEN` app setting and the two custom domains. [azure/main.bicepparam](../azure/main.bicepparam) holds the non-secret values: name, region and domain. The build token isn't stored in the repository. The parameters file reads it from the `BUILD_TOKEN` environment variable when you deploy.
+
+You need the [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), which installs Bicep on first use.
+
+```bash
+az login
+az group create -n cinefeedarr -l eastus2        # once; skip if the resource group exists
+
+export BUILD_TOKEN=<your build token>            # PowerShell: $env:BUILD_TOKEN = "<your build token>"
+
+# Preview what would change, then deploy.
+az deployment group what-if -g cinefeedarr -f azure/main.bicep -p azure/main.bicepparam
+az deployment group create  -g cinefeedarr -f azure/main.bicep -p azure/main.bicepparam
+
+# The deployment token for the SWA_DEPLOYMENT_TOKEN GitHub secret.
+az staticwebapp secrets list -n CineFeedarr -g cinefeedarr --query "properties.apiKey" -o tsv
+```
+
+The template doesn't output the deployment token. Deployment outputs stay in the resource group's deployment history, where anyone who can read the group would see it.
+
+On a **new** Static Web App, add `-p bindDomains=false` to both commands. Azure waits for a custom domain to validate, so binding the domains before their DNS records exist stalls the deployment. Bind them as described in [Bind cinefeedarr.app](#bind-cinefeedarrapp), then deploy again without the override so the template keeps them bound.
+
+Things to know:
+
+- **App settings are replaced on every deployment.** The template sets exactly the settings it lists, currently only `BUILD_TOKEN`. A setting added in the portal disappears at the next deployment unless it's also added to `appSettings` in `main.bicep`.
+- **Deployments are incremental.** Removing a resource from the template doesn't delete it from Azure.
+- **DNS records stay with your DNS provider.** The template binds the domains in Azure but can't create the Cloudflare records.
+- Run `what-if` first after editing the template, to see exactly what would change.
+
+#### With the portal
 
 1. In the [Azure portal](https://portal.azure.com), choose **Create a resource → Static Web App**.
 2. Pick a resource group, name it (for example `cinefeedarr`), choose the **Free** plan and a region.
@@ -183,7 +218,7 @@ The Free plan covers everything CineFeedarr needs: static hosting, one managed F
 4. Create it. Open the application overview and select **Manage deployment token** and copy the token. Use this as the value for SWA_DEPLOYMENT_TOKEN.
 5. Under **Settings → Environment variables** (production), add `BUILD_TOKEN` with your build token. The Function reads it to protect the database download.
 
-With the Azure CLI instead:
+#### With the Azure CLI
 
 ```bash
 az staticwebapp create -n cinefeedarr -g cinefeedarr --location eastus2 --sku Free
@@ -211,6 +246,10 @@ Run the **Build and deploy** workflow from the Actions tab and tick **Re-scan ev
 2. For the apex `cinefeedarr.app`, choose **TXT** validation. Add the TXT record it shows at your DNS provider, then an `ALIAS`, `ANAME` or flattened `CNAME` record pointing at the app's `*.azurestaticapps.net` host name. If your DNS provider has none of those, use an A record to the address the portal shows.
 3. Optionally add `www.cinefeedarr.app` as a `CNAME` to the same host name.
 4. Azure issues and renews the certificates for free once validation passes.
+
+With Cloudflare as the DNS provider, keep both records **DNS only** (grey cloud) until both domains show **Ready**. A proxied CNAME hides the `*.azurestaticapps.net` target, so `www` never validates. Proxying can be turned on afterwards; see [hosting.md](hosting.md#rate-limiting-the-function).
+
+If you created the app with Bicep and `bindDomains=false`, deploy the template again without the override once both domains are Ready. For domains that are already validated, this changes nothing; it records them in the template.
 
 The workflow already builds with `PUBLIC_BASE_URL=https://cinefeedarr.app` and `SITE_URL=https://cinefeedarr.app`. Until the domain is bound, set both to the `*.azurestaticapps.net` address in [build.yml](../.github/workflows/build.yml).
 

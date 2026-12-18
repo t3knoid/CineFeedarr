@@ -272,6 +272,7 @@ cinefeedarr/
   templates/        Jinja2 pages and the Explore fragment
   static/           CSS and a bundled copy of htmx
 data/overrides.yaml manual corrections shipped with the code
+azure/              Bicep template for the Static Web App (usage.md, section 5)
 tests/              pytest suite
 docs/               this documentation
 ```
