@@ -195,3 +195,95 @@ def test_bad_tmdb_key_fails_run_but_keeps_data(session, settings_env, tmdb_mock)
     assert run.status == "failed" and "401" in run.error
     with factory() as s:
         assert s.scalar(select(Movie)).title == "Before Sunrise"
+
+
+# ------------------------------------------------------------------ stale Letterboxd TMDB ids (#1)
+
+STALE = 555  # a TMDB id Letterboxd still shows but TMDB answers 404 for
+
+
+def mock_stale_movie(router, stale: int = STALE) -> None:
+    def movie(request, tid):
+        if int(tid) == stale:
+            return httpx.Response(404, json={"status_code": 34})
+        return httpx.Response(200, json=tmdb_payload(int(tid)))
+
+    router.get(url__regex=r"https://api\.themoviedb\.org/3/movie/(?P<tid>\d+)").mock(side_effect=movie)
+
+
+def test_stale_letterboxd_id_falls_back_to_imdb(session, settings_env, tmdb_mock):
+    mock_stale_movie(tmdb_mock)  # /find answers 680
+    source = FakeSource([("pulp-fiction", "Pulp Fiction", 1994, MatchHint(tmdb_id=STALE, imdb_id="tt0110912"))])
+    pipeline, factory = make_pipeline(settings_env, source)
+    run = pipeline.run("full")
+    assert run.status == "ok" and run.failed == 0
+    with factory() as s:
+        movies = list(s.scalars(select(Movie)))
+        assert [(m.tmdb_id, m.match_confidence) for m in movies] == [(680, "imdb")]
+        assert movies[0].letterboxd_slug == "pulp-fiction" and movies[0].enriched_at is not None
+        rec = s.scalar(select(SourceRecord))
+        assert rec.status == "matched" and rec.movie_id == movies[0].id and rec.error is None
+
+
+def test_stale_letterboxd_id_falls_back_to_search(session, settings_env, tmdb_mock):
+    mock_stale_movie(tmdb_mock)  # search answers 194
+    source = FakeSource([("amelie", "Amélie", 2001, MatchHint(tmdb_id=STALE))])
+    pipeline, factory = make_pipeline(settings_env, source)
+    assert pipeline.run("full").failed == 0
+    with factory() as s:
+        assert [(m.tmdb_id, m.match_confidence) for m in s.scalars(select(Movie))] == [(194, "search")]
+
+
+def test_stale_letterboxd_id_with_no_fallback_leaves_no_row(session, settings_env, tmdb_mock):
+    mock_stale_movie(tmdb_mock)
+    tmdb_mock.get(url__regex=r"https://api\.themoviedb\.org/3/search/movie.*").mock(
+        return_value=httpx.Response(200, json={"results": []})
+    )
+    source = FakeSource([("gone", "Gone Film", 2023, MatchHint(tmdb_id=STALE))])
+    pipeline, factory = make_pipeline(settings_env, source)
+    run = pipeline.run("full")
+    assert run.status == "ok" and run.failed == 1
+    with factory() as s:
+        rec = s.scalar(select(SourceRecord))
+        assert rec.status == "unmatched" and rec.movie_id is None
+        assert rec.error == (
+            f"Letterboxd's TMDB id {STALE} not found on TMDB; no match by IMDb id (none on the page) or title search"
+        )
+        assert s.scalar(select(Movie)) is None  # no orphan row
+
+
+def test_stale_letterboxd_id_links_to_existing_movie(session, settings_env, tmdb_mock):
+    mock_stale_movie(tmdb_mock)  # /find answers 680, already in the catalog
+    source = FakeSource([
+        ("pulp-fiction", "Pulp Fiction", 1994, MatchHint(tmdb_id=680)),
+        ("pulp-fiction-re-release", "Pulp Fiction", 1994, MatchHint(tmdb_id=STALE, imdb_id="tt0110912")),
+    ])
+    pipeline, factory = make_pipeline(settings_env, source)
+    assert pipeline.run("full").failed == 0
+    with factory() as s:
+        movies = list(s.scalars(select(Movie)))
+        assert [m.tmdb_id for m in movies] == [680]
+        assert {r.movie_id for r in s.scalars(select(SourceRecord))} == {movies[0].id}
+
+
+def test_orphan_movie_rows_are_removed(session, settings_env, tmdb_mock, tmp_path):
+    (tmp_path / "overrides.yaml").write_text("- action: exclude\n  tmdb_id: 194\n", encoding="utf-8")
+    pipeline, factory = make_pipeline(settings_env, FakeSource(ENTRIES[:1]))
+    pipeline.run("full")
+    with factory() as s:
+        orphan = Movie(tmdb_id=1265620, title="Caligula", match_confidence="letterboxd",
+                       letterboxd_slug="caligula-the-ultimate-cut")
+        orphan.engagements.append(Engagement(theater="angelika-nyc", source="letterboxd"))
+        s.add_all([
+            orphan,
+            Movie(tmdb_id=680, title="TMDB 680", match_confidence="manual"),  # from an `add` override
+            Movie(tmdb_id=194, title="Amélie", match_confidence="search"),  # named in an override
+        ])
+        s.commit()
+        orphan_id = orphan.id
+    mock_stale_movie(tmdb_mock, stale=1265620)
+    pipeline.source = None
+    assert pipeline.run("refresh").status == "ok"
+    with factory() as s:
+        assert sorted(m.tmdb_id for m in s.scalars(select(Movie))) == [76, 194, 680]
+        assert s.scalar(select(Engagement).where(Engagement.movie_id == orphan_id)) is None
