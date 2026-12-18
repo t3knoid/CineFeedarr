@@ -1,8 +1,9 @@
 """`build`: render the static site and bundle the Function into dist/.
 
 dist/site/  public files: pages, feeds, /data/v1 JSON, static assets, staticwebapp.config.json
-dist/api/   the Function: entry point, the cinefeedarr package, the read-only database (DB-6) and
-            settings.json. Never served as static files (TMDB-4).
+dist/api/   the Function: entry point, the cinefeedarr package, the read-only database (DB-6),
+            settings.json and the Function's Python packages (python_packages/). Never served as
+            static files (TMDB-4).
 
 The build renders into a temporary folder and swaps it in at the end, so a failed build leaves the
 previous dist/ untouched.
@@ -15,6 +16,8 @@ import json
 import logging
 import shutil
 import sqlite3
+import subprocess
+import sys
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -39,6 +42,11 @@ FEED_CACHE = "public, max-age=3600"
 SAMPLE_SIZE = 6
 # Package parts the Function doesn't need.
 FUNCTION_EXCLUDE = ("static", "migrations", "function", "sources", "__pycache__")
+# Where the Function's third-party packages go; catalog_api/__init__.py puts it on sys.path.
+FUNCTION_PACKAGES_DIR = "python_packages"
+# The Static Web Apps managed Function runs Python 3.11 on 64-bit Linux (HOST-7).
+FUNCTION_PLATFORM = "manylinux2014_x86_64"
+FUNCTION_PYTHON = "3.11"
 
 
 class BuildError(RuntimeError):
@@ -135,6 +143,41 @@ def copy_function(api_dir: Path, settings: Settings) -> None:
     )
     data = {name: getattr(settings, name) for name in Settings.FUNCTION_FIELDS}
     (api_dir / SETTINGS_FILE).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def function_packages_command(api_dir: Path) -> list[str]:
+    """pip command that installs the Function's requirements as Linux wheels for its Python version,
+    whatever machine the build runs on."""
+    return [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "--requirement",
+        str(api_dir / "requirements.txt"),
+        "--target",
+        str(api_dir / FUNCTION_PACKAGES_DIR),
+        "--platform",
+        FUNCTION_PLATFORM,
+        "--implementation",
+        "cp",
+        "--python-version",
+        FUNCTION_PYTHON,
+        "--only-binary=:all:",
+        "--no-compile",
+        "--disable-pip-version-check",
+        "--quiet",
+    ]
+
+
+def install_function_packages(api_dir: Path) -> None:
+    """Bundle the Function's packages into dist/api. `deploy` uploads dist/api as a finished app and
+    Static Web Apps doesn't install requirements.txt for it, so without this the Function can't
+    import its dependencies and every /api route fails."""
+    result = subprocess.run(function_packages_command(api_dir), capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()[-2000:]
+        raise BuildError(f"installing the Function's packages failed:\n{detail}")
 
 
 class SiteWriter:
@@ -293,7 +336,11 @@ def _now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def build(session: Session, settings: Settings, *, allow_empty: bool = False) -> BuildReport:
+def build(
+    session: Session, settings: Settings, *, allow_empty: bool = False, install_packages: bool = True
+) -> BuildReport:
+    """install_packages=False leaves out the Function's packages: enough for `preview`, which runs
+    the Function's code in-process, but not for `deploy`."""
     out_dir = Path(settings.dist_dir)
     tmp = out_dir.with_name(out_dir.name + ".tmp")
     if tmp.exists():
@@ -304,6 +351,8 @@ def build(session: Session, settings: Settings, *, allow_empty: bool = False) ->
     try:
         pages, movies, presets = render_site(session, settings, site, allow_empty=allow_empty)
         copy_function(api, settings)
+        if install_packages:
+            install_function_packages(api)
         session.close()  # release the database before copying it
         db_bytes = bundle_database(sqlite_path(settings.database_url), api)
     except Exception:

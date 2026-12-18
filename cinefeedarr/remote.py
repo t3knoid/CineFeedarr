@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from .build import BuildError, check_sqlite, sqlite_path
+from .build import FUNCTION_PACKAGES_DIR, BuildError, check_sqlite, sqlite_path
 from .config import Settings
 from .handler import BUILD_TOKEN_HEADER
 
@@ -77,6 +77,10 @@ def deploy(settings: Settings, *, dry_run: bool = False) -> int:
     site, api = dist / "site", dist / "api"
     if not (site / "index.html").exists() or not (api / "catalog.db").exists():
         raise BuildError(f"{dist} is incomplete; run `python -m cinefeedarr build` first")
+    if not (api / FUNCTION_PACKAGES_DIR).is_dir():
+        raise BuildError(
+            f"{api} has no {FUNCTION_PACKAGES_DIR}/; run `python -m cinefeedarr build` without --no-packages"
+        )
     if not settings.swa_deployment_token and not dry_run:
         raise BuildError("SWA_DEPLOYMENT_TOKEN is not set")
     npx = shutil.which("npx")

@@ -2,7 +2,8 @@
 
 fetch-db                    download the live database (needs BUILD_TOKEN); keeps the local one on failure
 sync [--full | --refresh]   update the database from the sources and TMDB (incremental by default)
-build [--allow-empty]       render the site and bundle the Function into dist/
+build [--allow-empty] [--no-packages]
+                            render the site and bundle the Function into dist/
 preview [--port 8000]       serve dist/ at http://localhost:8000, Function routes included
 deploy [--dry-run]          upload dist/ to Azure Static Web Apps (needs SWA_DEPLOYMENT_TOKEN and Node.js)
 init-db                     create or migrate the database and add the default presets
@@ -76,7 +77,9 @@ def cmd_build(args: argparse.Namespace) -> int:
     settings = get_settings()
     try:
         with session_scope() as session:
-            report = build(session, settings, allow_empty=args.allow_empty)
+            report = build(
+                session, settings, allow_empty=args.allow_empty, install_packages=not args.no_packages
+            )
     except BuildError as exc:
         print(f"build: {exc}", file=sys.stderr)
         return 1
@@ -138,6 +141,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("build", help="render the site into dist/")
     p.add_argument("--allow-empty", action="store_true", help="build even when no films are listed")
+    p.add_argument(
+        "--no-packages",
+        action="store_true",
+        help="skip installing the Function's packages (fine for preview, not for deploy)",
+    )
     p.set_defaults(func=cmd_build)
 
     p = sub.add_parser("preview", help="serve dist/ locally")

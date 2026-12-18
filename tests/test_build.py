@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import sqlite3
+import subprocess
 import threading
 import urllib.error
 import urllib.request
@@ -15,7 +16,7 @@ import httpx
 import pytest
 
 from cinefeedarr import db
-from cinefeedarr.build import BuildError, build, check_sqlite
+from cinefeedarr.build import BuildError, build, check_sqlite, function_packages_command
 from cinefeedarr.handler import Runtime
 from cinefeedarr.models import Movie, utcnow
 from cinefeedarr.preview import make_server
@@ -27,7 +28,7 @@ TMDB_ONLY = ("poster", "TMDB-OVERVIEW-TEXT", "tmdb_rating", "rating", "votes", "
 
 @pytest.fixture
 def built(catalog, settings_env) -> Path:
-    report = build(catalog, settings_env)
+    report = build(catalog, settings_env, install_packages=False)  # no network in tests
     assert report.movies == 10  # 11 films, one excluded
     return report.out_dir
 
@@ -156,7 +157,7 @@ def test_open_json_follows_tmdb5(built):
 
 def test_build_refuses_empty_catalog(session, settings_env):
     with pytest.raises(BuildError):
-        build(session, settings_env)
+        build(session, settings_env, install_packages=False)
 
 
 def test_failed_build_keeps_previous_dist(built, catalog, settings_env, monkeypatch):
@@ -168,9 +169,50 @@ def test_failed_build_keeps_previous_dist(built, catalog, settings_env, monkeypa
 
     monkeypatch.setattr("cinefeedarr.build.bundle_database", boom)
     with pytest.raises(BuildError):
-        build(catalog, settings_env)
+        build(catalog, settings_env, install_packages=False)
     assert marker.read_text(encoding="utf-8") == before
     assert not Path(str(built) + ".tmp").exists()
+
+
+def test_function_packages_command_targets_the_function_runtime(tmp_path):
+    cmd = function_packages_command(tmp_path)
+    assert cmd[1:4] == ["-m", "pip", "install"]
+    assert cmd[cmd.index("--requirement") + 1] == str(tmp_path / "requirements.txt")
+    assert cmd[cmd.index("--target") + 1] == str(tmp_path / "python_packages")
+    assert cmd[cmd.index("--platform") + 1].endswith("x86_64")
+    assert cmd[cmd.index("--python-version") + 1] == "3.11"
+    assert "--only-binary=:all:" in cmd
+
+
+def test_build_installs_function_packages(catalog, settings_env, monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        target = Path(cmd[cmd.index("--target") + 1])
+        (target / "sqlalchemy").mkdir(parents=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("cinefeedarr.build.subprocess.run", fake_run)
+    out = build(catalog, settings_env).out_dir
+    assert len(calls) == 1
+    assert (out / "api/python_packages/sqlalchemy").is_dir()
+    assert not list((out / "site").rglob("python_packages"))
+
+
+def test_failed_package_install_fails_the_build(built, catalog, settings_env, monkeypatch):
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", "ERROR: No matching distribution found")
+
+    monkeypatch.setattr("cinefeedarr.build.subprocess.run", fake_run)
+    with pytest.raises(BuildError, match="No matching distribution"):
+        build(catalog, settings_env)
+    assert (built / "site/index.html").is_file()  # previous dist/ kept
+
+
+def test_entry_point_puts_bundled_packages_on_path():
+    src = (Path(__file__).parent.parent / "cinefeedarr/function/catalog_api/__init__.py").read_text()
+    assert src.index("sys.path.append(_PACKAGES)") < src.index("import azure.functions")
 
 
 # ------------------------------------------------------------------ Function handler
@@ -323,10 +365,16 @@ def test_fetch_db_needs_token(settings_env, monkeypatch):
 
 
 def test_deploy_dry_run(built, settings_env, capsys):
+    (built / "api/python_packages").mkdir()
     assert deploy(settings_env, dry_run=True) == 0
     out = capsys.readouterr().out
     assert "static-web-apps-cli" in out and "--api-version 3.11" in out
     assert "build-secret" not in out
+
+
+def test_deploy_refuses_bundle_without_packages(built, settings_env):
+    with pytest.raises(BuildError, match="python_packages"):
+        deploy(settings_env, dry_run=True)
 
 
 # ------------------------------------------------------------------ TMDB-1

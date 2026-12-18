@@ -221,7 +221,7 @@ flowchart LR
 ```
 
 - `dist/site/` holds the pages (with trailing-slash addresses such as `/movies/680/`), `feeds/<preset>.rss` and `.json`, the `/data/v1/` files, `static/` and `staticwebapp.config.json`.
-- `dist/api/` holds the Function entry point from [cinefeedarr/function/](../cinefeedarr/function/), a copy of the package, the read-only database, its gzipped copy and `settings.json` (the base URL, acclaim thresholds and page limits the build used, so the Function answers the same way).
+- `dist/api/` holds the Function entry point from [cinefeedarr/function/](../cinefeedarr/function/), a copy of the package, its third-party packages in `python_packages/` (Linux wheels for Python 3.11; see [hosting.md](hosting.md#the-function)), the read-only database, its gzipped copy and `settings.json` (the base URL, acclaim thresholds and page limits the build used, so the Function answers the same way).
 
 The Function ([cinefeedarr/function/catalog_api/__init__.py](../cinefeedarr/function/catalog_api/__init__.py)) catches every `/api/*` route and passes it to `Runtime.handle` in [cinefeedarr/handler.py](../cinefeedarr/handler.py). `preview` ([cinefeedarr/preview.py](../cinefeedarr/preview.py)) serves `dist/site/` following `staticwebapp.config.json` and sends `/api/*` to the same `Runtime`, so local results match the live site. The handler opens the database with `mode=ro&immutable=1`, because the Function's file system is read-only.
 

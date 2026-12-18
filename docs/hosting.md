@@ -49,7 +49,8 @@ Nothing runs between builds except the Function, which answers requests from the
 | File | Purpose |
 | --- | --- |
 | `host.json` | Functions host settings |
-| `requirements.txt` | `azure-functions`, SQLAlchemy, pydantic-settings and Jinja2, installed by the host |
+| `requirements.txt` | The Function's packages: `azure-functions`, SQLAlchemy, pydantic-settings and Jinja2 |
+| `python_packages/` | Those packages, installed by `build` as Linux wheels for Python 3.11 (about 30 MB). The entry point adds this folder to `sys.path`. |
 | `catalog_api/function.json`, `catalog_api/__init__.py` | One HTTP trigger with the catch-all route `{*path}` under `/api` |
 | `cinefeedarr/` | The package, without the scraper, migrations or static files |
 | `catalog.db` | The database, opened read-only and immutable |
@@ -58,7 +59,9 @@ Nothing runs between builds except the Function, which answers requests from the
 
 It reads one environment variable, `BUILD_TOKEN`. Without it, `/api/internal/catalog-db` answers 404 to everyone, and the next build starts from scratch. The other routes are listed in [api.md](api.md#function-endpoints).
 
-Static Web Apps installs `requirements.txt` and runs the Function on its managed Python 3.11 runtime (`"apiRuntime": "python:3.11"` in `staticwebapp.config.json`). That's why the package supports Python 3.11 and CI tests on it.
+Static Web Apps runs the Function on its managed Python 3.11 runtime (`"apiRuntime": "python:3.11"` in `staticwebapp.config.json`). That's why the package supports Python 3.11 and CI tests on it.
+
+`deploy` uploads `dist/api/` as a finished app, and Static Web Apps doesn't build it or install `requirements.txt`. So `build` bundles the packages itself: it runs pip with `--platform manylinux2014_x86_64 --python-version 3.11 --only-binary=:all:`, which fetches the right Linux wheels from any build machine, Windows and macOS included. Without them, every `/api/*` route fails with a 500 because the Function can't import its dependencies. `deploy` refuses a bundle that has no `python_packages/`.
 
 ## Limits on the Free plan
 

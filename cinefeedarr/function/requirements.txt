@@ -1,4 +1,5 @@
-# Installed by Azure Static Web Apps when it builds the managed Function (Python 3.11).
+# The Function's packages. `build` installs them into dist/api/python_packages/ as Linux wheels for
+# Python 3.11: Static Web Apps doesn't install this file for a prebuilt Function.
 azure-functions
 sqlalchemy>=2.0
 pydantic-settings>=2.4
