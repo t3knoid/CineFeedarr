@@ -51,3 +51,5 @@ check_untyped_defs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Import the package from the repo root without installing it (CI runs plain `pytest`).
+pythonpath = ["."]
