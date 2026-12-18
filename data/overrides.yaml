@@ -15,4 +15,8 @@
 #
 # - action: add                  # a film that played at Angelika but is missing from the sources
 #   tmdb_id: 76
-[]
+
+- action: set_field
+  tmdb_id: 9453
+  field: engagement_date
+  value: '2024-08-16'   # replace with the actual Angelika date
