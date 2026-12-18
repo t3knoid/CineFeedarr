@@ -81,7 +81,7 @@ flowchart LR
 | --- | --- | --- |
 | BR-1 | Use the name CineFeedarr, capitalized exactly that way, in the site, JSON data, feeds, file names (`cinefeedarr-…`), the package and the commands (`python -m cinefeedarr`). | Done |
 | BR-2 | Show the tagline "Discover Great Films. Build a Better Radarr Library." and the line "Explore carefully curated collections of critically acclaimed, independent, and international films. Browse, discover, and import movie lists directly into Radarr." on the home page. | Done |
-| BR-3 | Serve the public site at `https://cinefeedarr.app`. | To build: bind the domain (usage guide, section 5) |
+| BR-3 | Serve the public site at `https://cinefeedarr.app`. | Done |
 | BR-4 | Credit each collection's sources and TMDB, and state that CineFeedarr isn't affiliated with Radarr, Letterboxd or any cinema, festival or label it lists. | Done |
 
 ### Collections
@@ -227,7 +227,7 @@ The local steps, as the [usage guide](usage.md#2-build-and-view-the-site-locally
 | --- | --- | --- |
 | HOST-1 | Configure the build through environment variables; secrets (`TMDB_API_KEY`, `BUILD_TOKEN`, the Static Web Apps deploy token) live in `.env` locally and in GitHub secrets for workflows. | Done |
 | HOST-2 | Ship a `staticwebapp.config.json` with routes, rewrites, content types, cache headers and a 404 page. | Done |
-| HOST-3 | `deploy` uploads `dist/` and the Function to Azure Static Web Apps. | Done; not yet run against a live Static Web App |
+| HOST-3 | `deploy` uploads `dist/` and the Function to Azure Static Web Apps. | Done |
 | HOST-4 | Document setting up the Static Web App, binding `cinefeedarr.app`, and the GitHub secrets the workflows need. | Done |
 | HOST-5 | Stay within the Free plan's limits: 250 MB per deployment and 100 GB of bandwidth a month. Posters load from TMDB's image servers, not from the site. | Done (a full build is about 15 MB) |
 | HOST-6 | Document what another host needs: static file hosting, plus somewhere to run the Function for custom feeds and the movie list. | Done |
