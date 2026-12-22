@@ -7,9 +7,14 @@
     Browse, discover, and import movie lists directly into Radarr.</p>
 </section>
 
-{% if collection_feeds %}
-<section class="collection">
-  {% for collection in collection_feeds %}
+{% if not cards or status.movies_listed == 0 %}
+<p class="notice">The catalog is empty. Run <code>python -m cinefeedarr sync</code>, then build again.</p>
+{% endif %}
+
+{% for group in groups %}
+<section class="collection collection-group" id="group-{{ group.id }}">
+  <h2>{{ group.name }}</h2>
+  {% for collection in group.collections %}
   <section class="preset">
     <div class="preset-head">
       <h3><a href="{{ collection.page_url }}">{{ collection.name }}</a></h3>
@@ -22,24 +27,19 @@
     {{ feed_box(collection.feeds) }}
   </section>
   {% endfor %}
-</section>
-{% endif %}
-
-{% if not cards or status.movies_listed == 0 %}
-<p class="notice">The catalog is empty. Run <code>python -m cinefeedarr sync</code>, then build again.</p>
-{% endif %}
-
-{% for card in cards %}
-<section class="preset">
-  <div class="preset-head">
-    <h3><a href="/presets/{{ card.preset.slug }}/">{{ card.preset.name }}</a></h3>
-    <span class="count">{{ "{:,}".format(card.total) }} films</span>
-  </div>
-  <p class="muted">{{ card.preset.description }}</p>
-  <div class="strip">
-    {% for m in card.sample %}{{ movie_card(m) }}{% endfor %}
-  </div>
-  {{ feed_box(card.feeds) }}
+  {% for card in group.presets %}
+  <section class="preset">
+    <div class="preset-head">
+      <h3><a href="/presets/{{ card.preset.slug }}/">{{ card.preset.name }}</a></h3>
+      <span class="count">{{ "{:,}".format(card.total) }} films</span>
+    </div>
+    <p class="muted">{{ card.preset.description }}</p>
+    <div class="strip">
+      {% for m in card.sample %}{{ movie_card(m) }}{% endfor %}
+    </div>
+    {{ feed_box(card.feeds) }}
+  </section>
+  {% endfor %}
 </section>
 {% endfor %}
 

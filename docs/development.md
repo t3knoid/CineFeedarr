@@ -269,12 +269,11 @@ flowchart LR
     presetFeeds --> files["dist/site/feeds"]
     db --> json["Open JSON files"]
     json --> data["dist/site/data/v1"]
+    db --> collectionFeeds["Collection RSS / JSON"]
+    collectionFeeds --> files
     pages --> swap["Atomic dist.tmp -> dist"]
     files --> swap
     data --> swap
-    db --> collectionFeeds["Collection RSS / JSON"]
-    collectionFeeds --> postSwap["Post-swap collection feed write"]
-    swap --> postSwap
 ```
 
 The main steps are:
@@ -283,13 +282,16 @@ The main steps are:
 2. `render_site()` creates a Jinja2 environment through [cinefeedarr/render.py](../cinefeedarr/render.py).
 3. It loads the preset rows with `list_presets()`, asks `catalog.search()` for each preset's movies, and builds a template context containing the preset metadata, movie sample, totals and feed URLs.
 4. It renders the home page, preset pages, film pages, Explore, Data, About and 404 templates.
-5. It writes preset RSS/JSON files and open JSON files.
-6. The original `build()` swaps `dist.tmp/` to `dist/` only after rendering and database bundling succeed.
-7. `_build_with_collection_feeds()` then writes collection-scoped RSS/JSON files to `dist/site/feeds`.
+5. It writes preset RSS/JSON files, collection RSS/JSON files (`write_collection_feeds()` into `dist.tmp/site/feeds`) and open JSON files.
+6. `build()` swaps `dist.tmp/` to `dist/` only after rendering, feed writing and database bundling succeed. Any failure, including a collection feed failure, removes `dist.tmp/` and leaves the previous `dist/` untouched.
 
 The collection-specific part of the home page is built in the same `render_site()` call. It loops
 over `COLLECTION_FEEDS`, selects movies through `movies_for_collection()`, renders a
-`collection.html` page for every collection, and passes collection cards to `index.html`. The home
+`collection.html` page for every collection (paginated above `COLLECTION_PAGE_SIZE`), and passes
+grouped cards to `index.html`. `group_cards()` builds the groups from `COLLECTION_GROUPS`: each
+group holds its collection cards (ordered by `position`) and the preset cards whose collection is
+the group's `preset_collection`. The template loops over groups, so it has no source-specific
+branches. The home
 page is intentionally concise: it presents collection titles, counts, poster samples and feed
 links. Long source descriptions and source attribution belong on `about.html`.
 
@@ -331,9 +333,9 @@ Page responsibilities are deliberately separated:
 
 For a new collection feed:
 
-1. Add a collection metadata entry to `COLLECTION_FEEDS` in [cinefeedarr/presets.py](../cinefeedarr/presets.py): `name`, `description`, `source`, and `source_url`.
+1. Add a collection metadata entry to `COLLECTION_FEEDS` in [cinefeedarr/presets.py](../cinefeedarr/presets.py): `name`, `description`, `source`, `source_url`, `group` (a `COLLECTION_GROUPS` id) and `position` (order within the group). Set `"page": False` for a feed-only collection that gets no home card or page (the `angelika` collection is shown through its presets instead). For a new source, also add its group to `COLLECTION_GROUPS` with a display `name` and a `position`; a collection whose group is unknown is shown under a fallback "More collections" group.
 2. Ensure source synchronization creates `collection_memberships` rows with that collection slug.
-3. Run `build`; `render_site()` will create the collection card and full page, and `write_collection_feeds()` will create its RSS/JSON files.
+3. Run `build`; `render_site()` will create the collection card in its group, the full page (split into `/presets/<slug>/page/<n>/` pages when the collection exceeds `COLLECTION_PAGE_SIZE`), and its RSS/JSON files through `write_collection_feeds()`. No template change is needed.
 4. Update About with the source and collection description.
 5. Add focused build tests that check the home card, full page, RSS/JSON files, About source text
    and poster rendering.
@@ -342,24 +344,17 @@ For a new source with several feed sections, use one source identity and one col
 
 ### Scalability assessment
 
-The current design works for the expected seven or more collection feeds:
+The design handles seven or more collection feeds, and further sources, without template or build branches:
 
 - `COLLECTION_FEEDS` is a registry, and the build loops over it rather than adding one branch per feed.
 - Collection selection uses `movies_for_collection()`, so every collection uses the same database query.
 - `collection.html`, `feed_box`, and `movie_card` are reusable templates.
-- Static collection feed output is also loop-driven.
+- **Grouping is metadata-driven.** `COLLECTION_GROUPS` names and orders the home-page groups; each collection names its `group` and `position`, and preset cards join the group whose `preset_collection` matches theirs. A Criterion or Cannes source adds a group entry and collection entries, not a template branch.
+- **Collection feeds are atomic.** `write_collection_feeds()` runs inside `render_site()` against the temporary site directory, before the `dist.tmp -> dist` swap. A collection feed failure leaves the previous `dist/` untouched.
+- **Large collections are paginated.** A collection with more than `COLLECTION_PAGE_SIZE` (120) films is split into static pages: page 1 keeps the stable `/presets/<slug>/` URL and later pages are `/presets/<slug>/page/<n>/`. The home card still shows a small poster sample, and the collection's RSS/JSON feeds always contain every film.
 - Collection slugs are stable, independent of the source adapter and suitable for feed URLs.
 
-The design has two intentional limits that should be addressed before the website grows much beyond the current IFFR set:
-
-- **Collection grouping is still hard-coded.** The home template currently renders every
-  `COLLECTION_FEEDS` entry in one collection section, except Angelika preset cards. A future
-  Criterion or Cannes source needs a collection-group field and a generic grouping loop, rather
-  than another template branch.
-- **Collection feed generation is post-swap.** `_build_with_collection_feeds()` runs after the original `build()` has swapped `dist.tmp/` to `dist/`. A collection feed failure therefore fails the command after the core site has already been replaced. For a stronger build guarantee, move collection feed generation into the core temporary-directory build before the swap.
-- **Full collection pages are unpaginated.** `collection.html` renders every movie in the collection. This is acceptable for the current IFFR section sizes, but a large future collection should use pagination or a capped display with a link to filtered data.
-
-For the stated requirement of at least seven feeds, the existing registry-and-loop architecture is sufficient. It should not require a new template or build branch per feed. Future source additions should add metadata and membership rows, then reuse the existing collection page/feed components.
+Preset pages (`preset.html`) are still rendered whole; they are outside the collection-page pagination.
 
 ## Data model
 
@@ -434,7 +429,7 @@ ruff format cinefeedarr
 
 To see a change, run `python -m cinefeedarr build` and then `python -m cinefeedarr preview` (see [usage.md](usage.md#2-build-and-view-the-site-locally)). Template changes need a new `build`; handler changes need a restart of `preview`.
 
-The tests use a temporary SQLite database per test (`tests/conftest.py`). [tests/test_build.py](../tests/test_build.py) builds the site from the `catalog` fixture and checks the output, the TMDB-5 field rules, the Function's routes, `preview` over real HTTP and `fetch-db` against a mock transport. Letterboxd and IFFR HTML are tested with small fixtures, TMDB is mocked with `respx`, and issue 23 tests cover normalization, source isolation, deduplication, approvals, candidate persistence and collection feeds.
+The tests use a temporary SQLite database per test (`tests/conftest.py`). [tests/test_build.py](../tests/test_build.py) builds the site from the `catalog` fixture and checks the output, the TMDB-5 field rules, the Function's routes, `preview` over real HTTP and `fetch-db` against a mock transport. Letterboxd and IFFR HTML are tested with small fixtures, TMDB is mocked with `respx`, and issue 23 tests cover normalization, source isolation, deduplication, approvals, candidate persistence and collection feeds. [tests/test_collection_site.py](../tests/test_collection_site.py) covers home-page grouping, collection feed generation and rollback, and collection page pagination (issue 24).
 
 ## Database migrations
 
@@ -466,7 +461,7 @@ New source failures are isolated by `MultiSourceRunner`: one source's failed syn
 
 CineFeedarr separates source identity, collection identity and verified movie identity. After each source pipeline matches records, `reconcile_source_memberships` mirrors verified source links into `collection_memberships`. The source-to-collection map is configured by `SOURCE_COLLECTIONS_JSON`; the defaults map Letterboxd to `angelika` and IFFR to `international-arthouse`. Multiple sources may map to the same collection, so a collection can combine films from several sources.
 
-`collection_feeds` selects one collection's movies and renders the existing RSS and StevenLu JSON formats. `build` extends a successful static build with collection-scoped feeds. The static writer uses the `COLLECTION_FEEDS` registry and queries collection membership for each feed, publishing `international-arthouse` and IFFR edition/section feeds such as `iffr-2025-tiger-competition`, while legacy preset feed URLs remain unchanged. Presets are still Angelika-specific today; collection membership is separate from preset filtering.
+`collection_feeds` selects one collection's movies and renders the existing RSS and StevenLu JSON formats. `build` writes collection-scoped feeds into the temporary build, before the swap. The static writer uses the `COLLECTION_FEEDS` registry and queries collection membership for each feed, publishing `international-arthouse` and IFFR edition/section feeds such as `iffr-2025-tiger-competition`, while legacy preset feed URLs remain unchanged. Presets are still Angelika-specific today; collection membership is separate from preset filtering.
 
 An adapter for Angelika's own "now playing" page wasn't built: the site renders its listings with JavaScript, so a plain HTTP request returns an empty page.
 

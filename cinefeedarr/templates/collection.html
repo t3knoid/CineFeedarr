@@ -1,13 +1,23 @@
 {% extends "base.html" %}
 {% from "_macros.html" import feed_box, radarr_steps, movie_card %}
-{% block title %}{{ collection.name }} · CineFeedarr{% endblock %}
+{% block title %}{{ collection.name }}{% if pages > 1 %} · page {{ page_number }}{% endif %} · CineFeedarr{% endblock %}
 {% block content %}
 <h1>{{ collection.name }}</h1>
-<p class="muted">{{ collection.description }} · {{ "{:,}".format(movies|length) }} films</p>
-<p><a class="muted" href="{{ collection.source_url }}">IFFR source</a></p>
+<p class="muted">{{ collection.description }} · {{ "{:,}".format(total) }} films</p>
+<p><a class="muted" href="{{ collection.source_url }}">Source: {{ collection.source }}</a></p>
 {{ feed_box(feeds) }}
 {{ radarr_steps() }}
+{% if pages > 1 %}
+<p class="muted">Showing films {{ "{:,}".format(first) }}–{{ "{:,}".format(first + movies|length - 1) }} of {{ "{:,}".format(total) }}. The feeds above include every film.</p>
+{% endif %}
 <div class="grid">
   {% for m in movies %}{{ movie_card(m) }}{% endfor %}
 </div>
+{% if pages > 1 %}
+<nav class="pager">
+  {% if prev_url %}<a href="{{ prev_url }}" rel="prev">← Previous</a>{% endif %}
+  <span>Page {{ page_number }} of {{ pages }}</span>
+  {% if next_url %}<a href="{{ next_url }}" rel="next">Next →</a>{% endif %}
+</nav>
+{% endif %}
 {% endblock %}

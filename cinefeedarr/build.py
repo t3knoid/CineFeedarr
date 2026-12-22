@@ -14,6 +14,7 @@ from __future__ import annotations
 import gzip
 import json
 import logging
+import math
 import shutil
 import sqlite3
 import subprocess
@@ -33,14 +34,26 @@ from .feeds import render_rss, render_stevenlu_json
 from .filters import SORT_FIELDS
 from .handler import DB_FILE, DB_GZIP_FILE, SETTINGS_FILE
 from .models import Genre, Movie
-from .presets import COLLECTION_FEEDS, COLLECTIONS, list_presets
+from .presets import (
+    COLLECTION_FEEDS,
+    COLLECTION_GROUPS,
+    COLLECTIONS,
+    OTHER_GROUP,
+    OTHER_GROUP_NAME,
+    list_presets,
+    preset_collection,
+)
 from .public import attribution, preset_info, public_movie
 from .render import PACKAGE_DIR, STATIC_DIR, feed_urls, make_env
+from .static_collection_feeds import write_collection_feeds
 
 log = logging.getLogger(__name__)
 
 FEED_CACHE = "public, max-age=3600"
 SAMPLE_SIZE = 6
+# Films per collection page. A collection larger than this is split into /presets/<slug>/ (page 1,
+# the stable URL) and /presets/<slug>/page/<n>/; the feeds always hold every film.
+COLLECTION_PAGE_SIZE = 120
 # Package parts the Function doesn't need.
 FUNCTION_EXCLUDE = ("static", "migrations", "function", "sources", "__pycache__")
 # Where the Function's third-party packages go; catalog_api/__init__.py puts it on sys.path.
@@ -206,6 +219,55 @@ def _all(session: Session, settings: Settings, preset) -> catalog.ResultPage:
     )
 
 
+def collection_page_path(slug: str, page: int) -> str:
+    """Site-relative URL of one page of a collection; page 1 keeps the collection's stable URL."""
+    return f"/presets/{slug}/" if page <= 1 else f"/presets/{slug}/page/{page}/"
+
+
+def group_cards(
+    collection_cards: list[dict[str, Any]], preset_cards: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Home-page groups from COLLECTION_GROUPS: each holds its collection cards (by `position`) and
+    its preset cards (in preset order). Groups without cards are left out; cards naming no known
+    group go to a trailing fallback group, so nothing silently disappears."""
+    groups: dict[str, dict[str, Any]] = {
+        gid: {
+            "id": gid,
+            "name": g["name"],
+            "position": g.get("position", 0),
+            "collections": [],
+            "presets": [],
+        }
+        for gid, g in COLLECTION_GROUPS.items()
+    }
+    preset_groups = {
+        g["preset_collection"]: gid for gid, g in COLLECTION_GROUPS.items() if g.get("preset_collection")
+    }
+
+    def bucket(gid: str | None) -> dict[str, Any]:
+        if gid in groups:
+            return groups[gid]
+        return groups.setdefault(
+            OTHER_GROUP,
+            {
+                "id": OTHER_GROUP,
+                "name": OTHER_GROUP_NAME,
+                "position": math.inf,
+                "collections": [],
+                "presets": [],
+            },
+        )
+
+    for card in collection_cards:
+        bucket(card["group"])["collections"].append(card)
+    for card in preset_cards:
+        bucket(preset_groups.get(preset_collection(card["preset"].slug) or ""))["presets"].append(card)
+    for g in groups.values():
+        g["collections"].sort(key=lambda c: (c["position"], c["slug"]))
+    ordered = sorted(groups.values(), key=lambda g: (g["position"], g["id"]))
+    return [g for g in ordered if g["collections"] or g["presets"]]
+
+
 def render_site(
     session: Session, settings: Settings, site: Path, *, allow_empty: bool = False
 ) -> tuple[int, int, int]:
@@ -243,33 +305,45 @@ def render_site(
     ]
     collection_feed_cards = []
     for slug, data in COLLECTION_FEEDS.items():
-        if slug == "angelika":
-            continue
+        if not data.get("page", True):
+            continue  # feed files only (see write_collection_feeds below)
         movies = movies_for_collection(session, slug)
+        feeds = feed_urls(base, slug, build_date=build_date)
         collection_feed_cards.append(
             {
                 "slug": slug,
                 "name": data["name"],
                 "description": data["description"],
                 "source_url": data["source_url"],
+                "group": data.get("group"),
+                "position": data.get("position", 0),
                 "total": len(movies),
                 "sample": movies[:SAMPLE_SIZE],
-                "page_url": f"/presets/{slug}/",
-                "feeds": feed_urls(base, slug, build_date=build_date),
+                "page_url": collection_page_path(slug, 1),
+                "feeds": feeds,
             }
         )
-        page(
-            "collection.html",
-            f"presets/{slug}/index.html",
-            collection={**data, "slug": slug},
-            movies=movies,
-            feeds=feed_urls(base, slug, build_date=build_date),
-        )
+        pages = max(1, math.ceil(len(movies) / COLLECTION_PAGE_SIZE))
+        for number in range(1, pages + 1):
+            start = (number - 1) * COLLECTION_PAGE_SIZE
+            page(
+                "collection.html",
+                collection_page_path(slug, number).lstrip("/") + "index.html",
+                collection={**data, "slug": slug},
+                movies=movies[start : start + COLLECTION_PAGE_SIZE],
+                total=len(movies),
+                first=start + 1,
+                page_number=number,
+                pages=pages,
+                prev_url=collection_page_path(slug, number - 1) if number > 1 else None,
+                next_url=collection_page_path(slug, number + 1) if number < pages else None,
+                feeds=feeds,
+            )
     page(
         "index.html",
         "index.html",
+        groups=group_cards(collection_feed_cards, cards),
         cards=cards,
-        collection_feeds=collection_feed_cards,
         status=status,
     )
 
@@ -307,6 +381,10 @@ def render_site(
                 "attribution": attribution(),
             },
         )
+
+    # Collection feeds (every COLLECTION_FEEDS entry), written into the temporary site so a
+    # failure here leaves the previous dist/ untouched.
+    write_collection_feeds(session, site, base)
 
     # Film pages and movies.json
     movies = list(
@@ -398,18 +476,3 @@ def build(
         shutil.rmtree(out_dir)
     tmp.rename(out_dir)
     return BuildReport(out_dir=out_dir, pages=pages, movies=movies, presets=presets, db_bytes=db_bytes)
-
-
-# Issue #23: extend successful builds with collection-scoped Radarr feeds.
-_original_build = build
-
-
-def _build_with_collection_feeds(session, settings, *args, **kwargs):
-    report = _original_build(session, settings, *args, **kwargs)
-    from .static_collection_feeds import write_collection_feeds
-
-    write_collection_feeds(session, report.out_dir / "site", settings.public_base_url)
-    return report
-
-
-build = _build_with_collection_feeds
