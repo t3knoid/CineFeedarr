@@ -33,8 +33,8 @@ CineFeedarr is a set of Python commands that build a static site, plus one small
 | Database | SQLite | bundled with Python | Catalog, sync history, presets. WAL while building; a read-only, immutable copy in the Function |
 | ORM | [SQLAlchemy](https://www.sqlalchemy.org/) | 2.1 | Models and query building |
 | Migrations | [Alembic](https://alembic.sqlalchemy.org/) | 1.20 | Schema changes, applied whenever a command opens the database |
-| HTTP client | [HTTPX](https://www.python-httpx.org/) | 0.29 | Letterboxd scraping, TMDB API, `fetch-db` |
-| HTML parsing | [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) with Python's `html.parser` | 4.15 | Letterboxd list and film pages |
+| HTTP client | [HTTPX](https://www.python-httpx.org/) | 0.29 | Letterboxd and IFFR retrieval, TMDB API, `fetch-db` |
+| HTML parsing | [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) with Python's `html.parser` | 4.15 | Letterboxd and IFFR listing pages |
 | Templates | [Jinja2](https://jinja.palletsprojects.com/) | 3.1 | Static pages, and Explore fragments rendered by the Function |
 | Front-end interactivity | [htmx](https://htmx.org/), bundled in `cinefeedarr/static/` | 2.0.4 | Live Explore results without a JavaScript build |
 | Styling | Plain CSS, light and dark mode | — | `cinefeedarr/static/style.css` |
@@ -53,6 +53,7 @@ External services:
 | Service | Access | Used for |
 | --- | --- | --- |
 | [Letterboxd](https://letterboxd.com/) | Public HTML pages, scraped at 1 request/second | The list of films that played at the Angelika |
+| [IFFR](https://iffr.com/) | Public HTML listings, saved fixtures or permission-gated live retrieval | International & Arthouse festival films |
 | [TMDB API v3](https://developer.themoviedb.org/) | Free API key or read access token | Ratings, votes, genres, release dates, posters, IMDb ids |
 | [Azure Static Web Apps](https://learn.microsoft.com/azure/static-web-apps/) | Deployment token | Hosting |
 
@@ -66,14 +67,16 @@ A list goes through two stages. A **sync** builds and maintains the catalog in t
 flowchart LR
     subgraph sync["Sync (scheduled)"]
         direction LR
-        list["Letterboxd list pages"] --> records[("source_records")]
-        records --> match{"Match to TMDB"}
-        filmpage["Letterboxd film page"] -.-> match
-        tmdbfind["TMDB find / search"] -.-> match
+        adapters["Source adapters<br/>Letterboxd, IFFR"] --> normalize["Normalize SourceEntry"]
+        normalize --> records[("source_records")]
+        records --> match{"Source-aware TMDB matching"}
+        exact["Trusted source ids / approvals"] -.-> match
+        candidates["Metadata-aware candidates"] -.-> review[("match_candidates")]
         match --> enrich["Enrich from TMDB"]
         enrich --> movies[("movies, genres, engagements")]
         movies --> classify["Classify foreign / independent<br/>and set engagement date"]
         classify --> overrides["Apply overrides"]
+        movies --> memberships[("collection_memberships")]
     end
     subgraph request["Build (presets) and Function (custom filters)"]
         direction LR
@@ -85,11 +88,27 @@ flowchart LR
     catalog --> filter
 ```
 
-The sync is `SyncPipeline.run()` in [cinefeedarr/sync.py](../cinefeedarr/sync.py). Its steps run in this order, and each is safe to repeat.
+The sync is `SyncPipeline.run()` in [cinefeedarr/sync.py](../cinefeedarr/sync.py). A legacy invocation
+creates one Letterboxd pipeline; `build_pipeline(..., sources=...)` creates one independent pipeline
+per explicitly registered source. `MultiSourceRunner` runs those pipelines sequentially and preserves
+successful results when another source fails. The steps below run in each pipeline and are safe to repeat.
 
 ### 1. Fetch the source list
 
-[cinefeedarr/sources/letterboxd.py](../cinefeedarr/sources/letterboxd.py) scrapes the public Letterboxd list [Angelika Film Center NY openings](https://letterboxd.com/rundmc/list/angelika-film-center-ny-openings/). Letterboxd has no public API, so it reads the list's HTML pages, 100 films each (21 pages and 2,007 films as of December 2026).
+Every source implements the `SourceAdapter` protocol and yields `SourceEntry` objects. Before a record
+is written, `SyncPipeline._fetch` calls [normalize_entry](../cinefeedarr/sources/source_normalization.py)
+to validate the required `source`, `external_id` and `title` fields, normalize optional metadata and
+preserve source-specific keys. Standard payload fields are `url` / `source_url`, `director`, `country`,
+`runtime_minutes`, `original_title`, `release_year`, `source_collection`, `festival_year`,
+`festival_section` and `premiere`. Missing values become `None`.
+
+Each source is upserted into `source_records`, keyed on (`source`, `external_id`). The adapter's source
+name must match the entry's `source`. A record already linked to a movie keeps its association and its
+engagement's `last_seen_at` is bumped. Nothing is deleted by a normal sync.
+
+The legacy [Letterboxd adapter](../cinefeedarr/sources/letterboxd.py) scrapes the public
+[Angelika Film Center NY openings](https://letterboxd.com/rundmc/list/angelika-film-center-ny-openings/)
+list. Letterboxd has no public API, so it reads the list's HTML pages, 100 films each.
 
 Each poster on a page is an element like this:
 
@@ -118,26 +137,56 @@ How many pages a sync reads depends on the mode:
 
 The list's sorted views, such as `/by/added/`, are behind a Cloudflare challenge for automated clients. The scraper only uses the default order and identifies itself with `USER_AGENT`. It never impersonates a browser or retries past a challenge.
 
-Every entry is upserted into `source_records`, keyed on (`source`, `external_id`). A record that's already matched gets its engagement's `last_seen_at` bumped. Nothing is ever deleted: a film that drops off the list keeps its row, and only its `last_seen_at` stops advancing.
-
 All Letterboxd requests go through `PoliteClient` ([cinefeedarr/sources/http.py](../cinefeedarr/sources/http.py)). It keeps a fixed delay between requests (`LETTERBOXD_REQUEST_DELAY`, 1 s) and retries 429 and 5xx responses with exponential backoff, honouring `Retry-After`.
+
+The [IFFR adapter](../cinefeedarr/sources/iffr.py) reads a configured festival section and emits the
+canonical IFFR film URL as `external_id`, with director, country, runtime, festival and premiere
+metadata. It can use saved HTML files (`IFFR_FIXTURE_PATHS`) or the bounded live HTTP provider
+configured by `IFFR_LISTING_URL`, `IFFR_REQUEST_DELAY_SECONDS`, `IFFR_TIMEOUT_SECONDS` and
+`IFFR_MAX_PAGES`. IFFR is opt-in: the default legacy sync remains Letterboxd-only.
 
 ### 2. Match each new film to TMDB
 
-Only unmatched records, and records named in a `force_match` override, are processed. For each one, `_match_one` takes the first of these that yields a TMDB id:
+The matching path differs slightly by source. Letterboxd keeps its existing behavior: only unmatched
+records and records named in a `force_match` override are processed. Other sources process their
+source records each run so approvals and review candidates remain current.
 
-1. **`force_match` override:** use the given TMDB id (`match_confidence = manual`). `_match_one` checks this itself, and none of the steps below runs.
-2. **The Letterboxd film page** (`/film/<slug>/`): `parse_film_page` reads `<body data-tmdb-id data-tmdb-type="movie">`, the IMDb link and the Letterboxd average rating (`twitter:data2`). This covers nearly every film (`letterboxd`).
-3. **TMDB find by IMDb id**, when the page had an IMDb link but no TMDB id, or its TMDB id no longer exists on TMDB (`imdb`).
-4. **TMDB search** by title and year: the exact year first, then within ±1 year, then any year (`search`).
+For a source record, `_match_one` takes the first of these that yields a TMDB id:
 
-Steps 2–4 are `_resolve_tmdb_id`, which `_match_one` calls only when there is no override.
+1. **A `force_match` override:** Letterboxd only; use the given TMDB id (`match_confidence = manual`).
+2. **A source-scoped manual approval:** for non-Letterboxd sources, `match_approvals` supplies an
+   explicitly reviewed TMDB id (`match_confidence = manual`). It can create or reuse the catalog movie.
+3. **A trusted source hint:** `match_hint.tmdb_id` is accepted as a source-provided exact id
+   (`match_confidence = source`), and `match_hint.imdb_id` is resolved through TMDB (`imdb`).
+4. **The Letterboxd film page** (`/film/<slug>/`): `parse_film_page` reads
+   `<body data-tmdb-id data-tmdb-type="movie">`, the IMDb link and the Letterboxd average rating
+   (`twitter:data2`). This covers nearly every film (`letterboxd`).
+5. **TMDB find by IMDb id:** when the Letterboxd page or source hint had an IMDb link but no TMDB id;
+   Letterboxd also falls back here when its trusted TMDB id no longer exists (`imdb`).
+6. **Shared metadata-aware discovery:** for a non-Letterboxd source without an exact id,
+   [TMDBMatchingService](../cinefeedarr/matching.py) searches by title and scores candidates using
+   title/original title, release-year proximity, director, runtime and production country.
 
-Before creating any row, matching fetches the film's TMDB details (the call in step 3), unless an enriched movie already has that id. If TMDB answers 404 for the id from the Letterboxd page, because TMDB deleted or merged it, matching logs a warning and carries on with steps 3 and 4. A 404 for a `force_match` id isn't second-guessed: the record stays unmatched with the error.
+The first five steps resolve an id directly. Heuristic candidates from step 6 are persisted in
+`match_candidates` for review but never create a catalog movie automatically. Their source record
+remains `unmatched` with `pending manual TMDB approval`. A later source-scoped approval activates
+the selected id.
 
-If nothing matches, the record stays `unmatched`, gets `error = "no TMDB match"`, and is retried on the next sync. When the Letterboxd id was the one TMDB doesn't know, the error says so, for example `Letterboxd's TMDB id 1265620 not found on TMDB; no match by IMDb id tt… or title search`; a `force_match` override with the right id fixes it. A network error also leaves it unmatched. A 401 from TMDB, meaning a bad API key, stops the whole sync.
+Before creating any row, matching fetches the resolved film's TMDB details unless an enriched movie
+already has that id. For a stale Letterboxd TMDB id, a TMDB 404 logs a warning and falls back to the
+IMDb id and title search. A 404 for a `force_match` id isn't second-guessed: the record stays
+unmatched with the error.
 
-A match finds or creates the `movies` row for that TMDB id and links the record to it. It sets the movie's `letterboxd_slug`, `letterboxd_id` and `letterboxd_rating`, records the list's title and year as `source_title` and `source_year`, and gives it an `angelika-nyc` engagement. Feeds and open JSON use the source title, never TMDB's (TMDB-5).
+If Letterboxd nothing matches, the record stays `unmatched`, gets `error = "no TMDB match"`, and is
+retried on the next sync. A network error also leaves it unmatched. A 401 from TMDB, meaning a bad
+API key, stops the whole sync. When the Letterboxd id was the one TMDB doesn't know, the error says
+so and a `force_match` override with the right id fixes it.
+
+A match finds or creates the `movies` row for that TMDB id and links the record to it. It records the
+list's title and year as `source_title` and `source_year`, and gives it an `angelika-nyc` engagement.
+Letterboxd matches additionally set `letterboxd_slug`, `letterboxd_id` and `letterboxd_rating`.
+Multiple source records can link to one verified TMDB movie. Feeds and open JSON use the source title,
+never TMDB's (TMDB-5).
 
 After matching, every sync (refresh included) removes **orphan** movie rows: never enriched, no source record linked, not created by an `add` override (`match_confidence = manual`) and not named in any override. Older versions created the row before calling TMDB, so a 404 left one behind, holding the film's Letterboxd slug and failing every refresh. Orphans were never in the catalog, so this doesn't break the rule that a sync never deletes a film.
 
@@ -146,13 +195,13 @@ After matching, every sync (refresh included) removes **orphan** movie rows: nev
 For every newly created movie, [cinefeedarr/tmdb.py](../cinefeedarr/tmdb.py) makes one call:
 
 ```text
-GET /3/movie/{id}?append_to_response=external_ids,keywords,release_dates
+GET /3/movie/{id}?append_to_response=external_ids,keywords,release_dates,credits
 ```
 
 `append_to_response` folds four lookups into one request; TMDB has no endpoint that returns several movies at once. The call fills in:
 
 - title, original title, release date, original language and origin countries;
-- production companies, keywords and genres;
+- production companies, keywords, genres and directors;
 - runtime, overview, poster, rating, vote count and popularity;
 - **US release date**: the earliest US limited (type 2) or theatrical (type 3) release in `release_dates`.
 
@@ -187,7 +236,10 @@ Overrides from [data/overrides.yaml](../data/overrides.yaml) are applied last, s
 
 The sync stores the catalog's mean TMDB rating (used by the weighted rating) and a new **catalog version** timestamp in `app_state`, then records the run in `sync_runs`. The About page and `status.json` show the last 10 runs.
 
-A sync holds a lock row in `app_state`, so only one runs at a time; a second gets `SyncLocked`. A lock older than 3 hours counts as stale. If any step fails, the run is recorded as `failed` with the error, and the data from the last good sync stays in place.
+A sync holds a lock row in `app_state`, so only one pipeline runs at a time; a second gets
+`SyncLocked`. A lock older than 3 hours counts as stale. A pipeline failure is recorded in
+`sync_runs` with the error and rolls back that pipeline's uncommitted changes. `MultiSourceRunner`
+continues with the next source, so a failed IFFR run does not invalidate a successful Letterboxd run.
 
 ### 8. Filter, rank and render (build and Function)
 
@@ -235,8 +287,11 @@ The Function ([cinefeedarr/function/catalog_api/__init__.py](../cinefeedarr/func
 | --- | --- |
 | `movies` | One row per TMDB film: source title and year, metadata, rating and votes, Letterboxd slug and rating, `is_foreign`, `is_independent`, `is_excluded`, `match_confidence`, `enriched_at` |
 | `genres`, `movie_genres` | TMDB genres, many-to-many |
-| `engagements` | A film's run at a theater (`angelika-nyc`): date, date source, first and last seen, `is_current`. Unique per (movie, theater), ready for more theaters |
-| `source_records` | Raw scraped rows: source, external id, title, year, payload, matched movie, status (`matched`, `unmatched`, `ignored`), last error |
+| `engagements` | A film's run at a theater (`angelika-nyc`): source, date, date source, first and last seen, `is_current`. Unique per (movie, theater) |
+| `source_records` | Normalized source rows: source, external id, title, year, payload, matched movie, status (`matched`, `unmatched`, `ignored`), last error |
+| `match_candidates` | Non-approved TMDB candidates discovered for a source record; available for manual review |
+| `match_approvals` | Persistent source-scoped manual TMDB approvals |
+| `collection_memberships` | Source-provenance-aware movie membership in a collection |
 | `presets` | Predefined lists: slug, name, description, `filter_json`, position |
 | `sync_runs` | Sync history: mode, status, counts, error |
 | `app_state` | Key/value: sync lock, catalog version, catalog mean rating |
@@ -252,7 +307,16 @@ cinefeedarr/
   db.py             engine, sessions, migrations, read-only engine for the Function
   models.py         SQLAlchemy models
   migrations/       Alembic environment and revisions
-  sources/          source adapter interface, Letterboxd scraper, polite HTTP client
+  sources/          source adapter interface, normalization, Letterboxd and IFFR adapters
+  matching.py       shared metadata-aware TMDB candidate discovery and scoring
+  multi_source.py   independent, sequential source pipeline orchestration
+  source_registry.py explicit source adapter registration
+  source_collections.py source-to-collection configuration
+  collection_membership.py source-provenance-aware collection membership
+  collection_feeds.py collection-scoped RSS and JSON selection/rendering
+  static_collection_feeds.py collection feed writer for static builds
+  match_approvals.py persistent source-scoped manual TMDB approvals
+  approved_tmdb.py approved-ID validation helper
   tmdb.py           TMDB client
   sync.py           sync pipeline, TMDB expiry
   state.py          app_state helpers: lock, catalog version, mean rating
@@ -283,14 +347,14 @@ docs/               this documentation
 python -m venv .venv
 .venv/Scripts/activate              # macOS/Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest -q                           # about 50 tests, no network access
+pytest -q                           # no network access
 ruff check cinefeedarr tests
 ruff format cinefeedarr
 ```
 
 To see a change, run `python -m cinefeedarr build` and then `python -m cinefeedarr preview` (see [usage.md](usage.md#2-build-and-view-the-site-locally)). Template changes need a new `build`; handler changes need a restart of `preview`.
 
-The tests use a temporary SQLite database per test (`tests/conftest.py`). [tests/test_build.py](../tests/test_build.py) builds the site from the `catalog` fixture and checks the output, the TMDB-5 field rules, the Function's routes, `preview` over real HTTP and `fetch-db` against a mock transport. Letterboxd HTML is tested with small fixtures that copy the real markup, and TMDB is mocked with `respx`. The `catalog` fixture seeds 11 films chosen to exercise every preset and filter edge case.
+The tests use a temporary SQLite database per test (`tests/conftest.py`). [tests/test_build.py](../tests/test_build.py) builds the site from the `catalog` fixture and checks the output, the TMDB-5 field rules, the Function's routes, `preview` over real HTTP and `fetch-db` against a mock transport. Letterboxd and IFFR HTML are tested with small fixtures, TMDB is mocked with `respx`, and issue 23 tests cover normalization, source isolation, deduplication, approvals, candidate persistence and collection feeds.
 
 ## Database migrations
 
@@ -310,11 +374,43 @@ A source implements the `SourceAdapter` protocol in [cinefeedarr/sources/base.py
 - `iter_entries(mode, known_ids)`: yields `SourceEntry` objects, and may stop early in incremental mode;
 - `match_hint(entry)`: returns any exact ids the source knows (TMDB, IMDb, rating), or an empty `MatchHint`.
 
-Wire the new adapter into `build_pipeline` in [cinefeedarr/sync.py](../cinefeedarr/sync.py). Matching, enrichment and classification work unchanged. For another theater, add an `engagements.theater` value as well.
+`SyncPipeline` validates and normalizes every yielded entry before writing it. Required identity fields are
+`source`, `external_id` and `title`; `year` is optional. Standard optional metadata is stored in
+`payload`: `url` / `source_url`, `director`, `country`, `runtime_minutes`, `original_title`,
+`release_year`, `source_collection`, `festival_year`, `festival_section` and `premiere`.
+Missing values are `None`, and source-specific keys are preserved. An adapter must not claim another
+adapter's source identity.
+
+Register the adapter in [cinefeedarr/source_registry.py](../cinefeedarr/source_registry.py), and map it
+to a collection through `SOURCE_COLLECTIONS_JSON`. Source identity, collection identity and verified
+movie identity remain separate. `build_pipeline(..., sources=...)` creates one independent pipeline
+per adapter; `python -m cinefeedarr sync --source <name>` and `--all-sources` opt into this path.
+The default legacy invocation remains Letterboxd-only.
+
+TMDB matching is shared by every source. Trusted exact TMDB or IMDb ids from `match_hint` may
+resolve directly. Title searches discover metadata-aware candidates using title, year, director,
+runtime and production country. Heuristic candidates are persisted in `match_candidates` but never
+become catalog records without a source-scoped `MatchApproval`. A manual approval may create or
+reuse one catalog movie, and multiple source records can link to that movie.
+
+New source failures are isolated by `MultiSourceRunner`: one source's failed sync does not prevent
+other sources from completing. Synchronization is idempotent and source records are never deleted
+by a normal sync. The current `SyncPipeline` still uses the `angelika-nyc` theater constant;
+supporting another theater requires changing that engagement handling.
 
 ### Adding a collection
 
-CineFeedarr is designed for more collections than Angelika NYC, such as Criterion selections, Cannes favorites or Sundance discoveries ([requirements](requirements.md#collections)). Today every film in the database belongs to the Angelika collection, and presets query the whole catalog. Preset slugs already carry their collection prefix, and `COLLECTIONS` in [cinefeedarr/presets.py](../cinefeedarr/presets.py) names each collection and its source. Before a second collection is added, presets, filters and feeds need a collection scope (requirement COL-3): most likely a collection key on each film's membership row (`engagements` already links films to a theater) and a `collection` column on presets.
+CineFeedarr separates source identity, collection identity and verified movie identity. After each
+source pipeline matches records, `reconcile_memberships` mirrors verified source links into
+`collection_memberships`. The source-to-collection map is configured by `SOURCE_COLLECTIONS_JSON`;
+the defaults map Letterboxd to `angelika` and IFFR to `international-arthouse`. Multiple sources may
+map to the same collection, so a collection can combine films from several sources.
+
+`collection_feeds` selects one collection's movies and renders the existing RSS and StevenLu JSON
+formats. `build` extends a successful static build with collection-scoped feeds. The current static
+writer defaults to `angelika` and `international-arthouse`, while legacy preset feed URLs remain
+unchanged. Presets are still Angelika-specific today; collection membership is separate from preset
+filtering.
 
 An adapter for Angelika's own "now playing" page wasn't built: the site renders its listings with JavaScript, so a plain HTTP request returns an empty page.
 

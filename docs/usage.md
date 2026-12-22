@@ -11,6 +11,7 @@ How to get the credentials CineFeedarr needs, configure it, build and view the s
 - [4. Configuration reference](#4-configuration-reference)
   - [Core and build](#core-and-build)
   - [Sources and TMDB](#sources-and-tmdb)
+  - [Selecting sources](#selecting-sources)
   - [Lists and ranking](#lists-and-ranking)
 - [5. Publish to Azure Static Web Apps](#5-publish-to-azure-static-web-apps)
   - [Create the Static Web App](#create-the-static-web-app)
@@ -94,10 +95,13 @@ You need Python 3.11 or newer and a TMDB key. Nothing else is required: `preview
 5. Update the database:
 
    ```bash
-   python -m cinefeedarr sync          # or: sync --full to re-read every page of the list
+   python -m cinefeedarr sync          # legacy Letterboxd-only sync
+   python -m cinefeedarr sync --full   # re-read every page of the Letterboxd list
    ```
 
-   From scratch, `sync` reads one Letterboxd page per film (about 2,000) at one request per second and fetches each film from TMDB. After that it only reads pages for new films.
+   From scratch, the default `sync` reads one Letterboxd page per film (about 2,000) at one request
+   per second and fetches each film from TMDB. After that it only reads pages for new films. The
+   default remains Letterboxd-only for backward compatibility.
 
 6. Build the site into `dist/`:
 
@@ -122,7 +126,7 @@ Every command is `python -m cinefeedarr <command>`. The build workflow only call
 | Command | What it does |
 | --- | --- |
 | `fetch-db` | Downloads the live database from `SITE_URL/api/internal/catalog-db` with `BUILD_TOKEN`, checks it's valid SQLite and passes an integrity check, then replaces the local database (keeping the old one as `.bak`). If the token is missing or the download fails, it says why, leaves the local database alone and exits successfully, so `sync` carries on. Add `--strict` to fail instead. |
-| `sync` | Incremental sync: new films from the list, TMDB enrichment, a refresh of the 300 stalest films, classification and overrides. `--full` re-reads every page of the list; `--refresh` only refreshes TMDB data and applies overrides. Fails when a source fails or answers with a bot challenge. |
+| `sync` | Incremental sync: source records, TMDB matching and enrichment, a refresh of the 300 stalest films, classification and overrides. With no source option it retains the legacy Letterboxd-only behavior. `--full` re-reads every source page; `--refresh` only refreshes TMDB data and applies overrides. `--source letterboxd` or `--source iffr` runs one explicitly selected source. `--all-sources` runs Letterboxd and IFFR independently. One source failing does not prevent the other source from completing, but the command exits with a failure if any source failed. |
 | `build` | Renders the site into `dist/site/` and bundles the Function with a read-only copy of the database into `dist/api/`. It installs the Function's packages into `dist/api/python_packages/` with pip, which needs network access; `--no-packages` skips that for a quick local build to `preview`, but `deploy` refuses such a build. Refuses to build an empty catalog unless you add `--allow-empty`. A failed build leaves the previous `dist/` as it was. |
 | `preview` | Serves `dist/` at `http://localhost:8000` the way Static Web Apps does, including the Function's routes. `--port` and `--host` change the address. |
 | `deploy` | Uploads `dist/site` and `dist/api` to Azure Static Web Apps with the Static Web Apps CLI (run through `npx`, so it needs Node.js 18 or newer) and `SWA_DEPLOYMENT_TOKEN`. `--dry-run` prints the command instead. |
@@ -153,6 +157,15 @@ All configuration comes from environment variables. Locally, the commands also r
 | `TMDB_REFRESH_BATCH` | `300` | Films whose TMDB data is refreshed per sync, oldest first. |
 | `LETTERBOXD_LIST_URL` | the rundmc Angelika list | Source list. Any public Letterboxd list in the same format works. |
 | `LETTERBOXD_REQUEST_DELAY` | `1.0` | Seconds between Letterboxd requests. |
+| `IFFR_FIXTURE_PATHS` | empty | Comma-separated saved IFFR HTML files. When set, IFFR uses those files instead of live retrieval. |
+| `IFFR_FESTIVAL_YEAR` | `2025` | IFFR festival year to parse. |
+| `IFFR_FESTIVAL_SECTION` | `tiger-competition` | IFFR section slug. |
+| `IFFR_MIN_RUNTIME` | `70` | Minimum runtime for IFFR film cards. |
+| `IFFR_LISTING_URL` | IFFR 2025 Tiger Competition URL | Live IFFR listing root. Used only when `IFFR_FIXTURE_PATHS` is empty. |
+| `IFFR_REQUEST_DELAY_SECONDS` | `2.0` | Delay between live IFFR listing pages. |
+| `IFFR_TIMEOUT_SECONDS` | `20.0` | Timeout for each live IFFR request. |
+| `IFFR_MAX_PAGES` | `10` | Maximum live IFFR listing pages. |
+| `SOURCE_COLLECTIONS_JSON` | `{}` | Optional JSON object mapping source names to collection slugs. Defaults map `letterboxd` to `angelika` and `iffr` to `international-arthouse`. |
 | `USER_AGENT` | `CineFeedarr/0.1 (...)` | Identifies the scraper. |
 
 ### Lists and ranking
@@ -170,6 +183,26 @@ All configuration comes from environment variables. Locally, the commands also r
 | `SEED_OVERRIDES_PATH` | `data/overrides.yaml` | Manual corrections file. |
 
 Indie list changes apply on the next sync. The thresholds, page sizes and base URL apply on the next build; `build` writes them into `dist/api/settings.json` so the Function uses the same values.
+
+### Selecting sources
+
+The default `sync` remains Letterboxd-only. Use the explicit source options when you want the
+multi-source pipeline:
+
+```bash
+python -m cinefeedarr sync --source letterboxd
+python -m cinefeedarr sync --source iffr
+python -m cinefeedarr sync --all-sources
+```
+
+`--source` and `--all-sources` are mutually exclusive. `--all-sources` runs the registered
+Letterboxd and IFFR adapters independently. IFFR is opt-in: set valid saved HTML paths in
+`IFFR_FIXTURE_PATHS` to use fixtures, otherwise the selected IFFR source uses the bounded live
+provider. A source failure is reported separately and does not stop another source from completing.
+
+IFFR source records are normalized before storage. Their canonical IFFR URL is the stable
+`external_id`; director, country, runtime, festival and premiere metadata are preserved. Heuristic
+TMDB candidates remain pending manual review and do not enter the catalog automatically.
 
 ## 5. Publish to Azure Static Web Apps
 
@@ -269,6 +302,16 @@ The other lists are `angelika-90s-2000s`, `angelika-last-5-years` and `angelika-
 
 Every list also has **Download** buttons that save it as `cinefeedarr-<list>-<date>.rss` or `.json`, for importing by file.
 
+The build also writes collection-scoped feeds for `angelika` and `international-arthouse`:
+
+- `https://cinefeedarr.app/feeds/angelika.json`
+- `https://cinefeedarr.app/feeds/angelika.rss`
+- `https://cinefeedarr.app/feeds/international-arthouse.json`
+- `https://cinefeedarr.app/feeds/international-arthouse.rss`
+
+These collection feeds are separate from the existing Angelika preset URLs. A collection may contain
+movies from multiple sources, and one verified movie may belong to more than one collection.
+
 ## 7. Day-to-day maintenance
 
 ### Fixing a film
@@ -291,7 +334,12 @@ When a film is matched wrong, missing or shouldn't be listed, add an override to
 
 ### Checking build health
 
-The workflow's logs show each command's output. The About page and `/data/v1/status.json` list the last 10 sync runs with their counts and errors. A failed sync or build stops the workflow before `deploy`, so the live site keeps its last good version. Films that couldn't be matched stay in `source_records` with `status = 'unmatched'` and are retried on the next sync; fix persistent ones with a `force_match` override.
+The workflow's logs show each command's output. The About page and `/data/v1/status.json` list the last 10 sync runs with their counts and errors. A failed sync or build stops the workflow before `deploy`, so the live site keeps its last good version. A multi-source `sync` reports each source separately: a failed source does not invalidate successful source updates.
+
+Letterboxd records that couldn't be matched stay in `source_records` with `status = 'unmatched'`
+and are retried; fix persistent ones with a `force_match` override. Non-Letterboxd heuristic
+candidates are stored in `match_candidates` and remain pending until a source-scoped manual
+approval links them to a verified TMDB id.
 
 ### Recovering the database
 

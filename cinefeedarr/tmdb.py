@@ -43,6 +43,8 @@ class TMDBMovie:
     vote_count: int | None
     popularity: float | None
     raw: dict = field(default_factory=dict, repr=False)
+    directors: list[str] = field(default_factory=list)
+    production_country_names: list[str] = field(default_factory=list)
 
     @property
     def year(self) -> int | None:
@@ -75,6 +77,8 @@ def us_theatrical_date(release_dates: dict) -> date | None:
 def parse_movie(data: dict) -> TMDBMovie:
     countries = data.get("origin_country") or [c["iso_3166_1"] for c in data.get("production_countries", [])]
     kw = data.get("keywords", {}) or {}
+    credits = data.get("credits") or {}
+    production_countries = data.get("production_countries") or []
     return TMDBMovie(
         tmdb_id=int(data["id"]),
         imdb_id=data.get("imdb_id") or (data.get("external_ids") or {}).get("imdb_id") or None,
@@ -94,6 +98,12 @@ def parse_movie(data: dict) -> TMDBMovie:
         vote_count=data.get("vote_count"),
         popularity=data.get("popularity"),
         raw=data,
+        directors=[
+            person["name"]
+            for person in credits.get("crew") or []
+            if person.get("job") == "Director" and person.get("name")
+        ],
+        production_country_names=[country["name"] for country in production_countries if country.get("name")],
     )
 
 
@@ -125,7 +135,9 @@ class TMDBClient:
 
     def movie(self, tmdb_id: int) -> TMDBMovie:
         data = self._get(
-            f"/movie/{tmdb_id}", append_to_response="external_ids,keywords,release_dates", language="en-US"
+            f"/movie/{tmdb_id}",
+            append_to_response="external_ids,keywords,release_dates,credits",
+            language="en-US",
         )
         return parse_movie(data)
 
@@ -136,6 +148,13 @@ class TMDBClient:
 
     def search(self, title: str, year: int | None) -> int | None:
         """Best search match: exact year first, then +/- 1 year, then no year."""
+        candidates = self.search_candidates(title, year, limit=1)
+        return candidates[0] if candidates else None
+
+    def search_candidates(self, title: str, year: int | None, limit: int = 5) -> list[int]:
+        """Return deterministic TMDB search ids for candidate review."""
+        if limit <= 0:
+            raise ValueError("limit must be positive")
         attempts: list[dict] = []
         if year:
             attempts += [{"primary_release_year": year}, {"year": year}]
@@ -146,14 +165,18 @@ class TMDBClient:
             if not results:
                 continue
             if year:
-                for r in results:
-                    d = _parse_date(r.get("release_date"))
+                within_year = []
+                for item in results:
+                    d = _parse_date(item.get("release_date"))
                     if d and abs(d.year - year) <= 1:
-                        return int(r["id"])
+                        within_year.append(int(item["id"]))
+                if within_year:
+                    return list(dict.fromkeys(within_year))[:limit]
                 if extra:
                     continue
-            return int(results[0]["id"])
-        return None
+            ids = [int(item["id"]) for item in results[:limit]]
+            return list(dict.fromkeys(ids))
+        return []
 
     def close(self) -> None:
         self.http.close()

@@ -57,16 +57,36 @@ def cmd_sync(args: argparse.Namespace) -> int:
     _setup()
     mode = "full" if args.full else ("refresh" if args.refresh else "incremental")
     factory = sessionmaker(bind=get_engine(), expire_on_commit=False)
-    pipeline = build_pipeline(factory, with_source=mode != "refresh")
+    # Legacy invocation remains untouched, including refresh semantics.
+    if not args.source and not args.all_sources:
+        pipeline = build_pipeline(factory, with_source=mode != "refresh")
+        try:
+            run = pipeline.run(mode)
+        except SyncLocked:
+            print("A sync is already running.", file=sys.stderr)
+            return 2
+        print(f"sync {mode}: {run.status} added={run.added} updated={run.updated} failed={run.failed}")
+        if run.error:
+            print(run.error, file=sys.stderr)
+        return 0 if run.status == "ok" else 1
+
+    from .source_registry import selected_sources
+    names = ["letterboxd", "iffr"] if args.all_sources else [args.source]
     try:
-        run = pipeline.run(mode)
-    except SyncLocked:
-        print("A sync is already running.", file=sys.stderr)
+        adapters = selected_sources(get_settings(), names)
+    except ValueError as exc:
+        print(f"sync: {exc}", file=sys.stderr)
         return 2
-    print(f"sync {mode}: {run.status} added={run.added} updated={run.updated} failed={run.failed}")
-    if run.error:
-        print(run.error, file=sys.stderr)
-    return 0 if run.status == "ok" else 1
+    runner = build_pipeline(factory, sources=adapters)
+    results = runner.run(mode)
+    for result in results:
+        run = result.run
+        counts = (f" added={run.added} updated={run.updated} failed={run.failed}"
+                  if run is not None else "")
+        print(f"sync {mode} [{result.source}]: {result.status}{counts}")
+        if result.error:
+            print(result.error, file=sys.stderr)
+    return 0 if all(result.status == "ok" for result in results) else 1
 
 
 def cmd_build(args: argparse.Namespace) -> int:
@@ -137,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--full", action="store_true", help="re-scan every page of the source list")
     g.add_argument("--refresh", action="store_true", help="only refresh TMDB data and apply overrides")
+    select = p.add_mutually_exclusive_group()
+    select.add_argument("--source", choices=("letterboxd", "iffr"),
+                        help="sync only this source; default remains legacy Letterboxd")
+    select.add_argument("--all-sources", action="store_true",
+                        help="explicitly sync Letterboxd and fixture-backed IFFR")
     p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("build", help="render the site into dist/")

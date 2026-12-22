@@ -94,6 +94,15 @@ class Settings(BaseSettings):
     tmdb_request_delay: float = 0.05
     tmdb_refresh_batch: int = 300
 
+    # IFFR is explicitly opt-in; no default fixture paths or live retrieval.
+    iffr_fixture_paths: str = ""  # comma-separated saved HTML paths
+    iffr_festival_year: int = 2025
+    iffr_festival_section: str = "tiger-competition"
+    iffr_min_runtime: int = 70
+    iffr_listing_url: str = "https://iffr.com/en/iffr/2025/tiger-competition"
+    iffr_request_delay_seconds: float = 2.0
+    iffr_timeout_seconds: float = 20.0
+    iffr_max_pages: int = 10
     # Letterboxd source
     letterboxd_list_url: str = "https://letterboxd.com/rundmc/list/angelika-film-center-ny-openings/"
     letterboxd_request_delay: float = 1.0

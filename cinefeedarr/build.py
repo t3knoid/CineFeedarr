@@ -362,3 +362,15 @@ def build(
         shutil.rmtree(out_dir)
     tmp.rename(out_dir)
     return BuildReport(out_dir=out_dir, pages=pages, movies=movies, presets=presets, db_bytes=db_bytes)
+
+
+# Issue #23: extend successful builds with collection-scoped Radarr feeds.
+_original_build = build
+
+def _build_with_collection_feeds(session, settings, *args, **kwargs):
+    report = _original_build(session, settings, *args, **kwargs)
+    from .static_collection_feeds import write_collection_feeds
+    write_collection_feeds(session, report.out_dir, settings.public_base_url)
+    return report
+
+build = _build_with_collection_feeds

@@ -69,7 +69,9 @@ class Movie(Base):
     letterboxd_slug: Mapped[str | None] = mapped_column(String(200), unique=True, index=True)
     letterboxd_id: Mapped[int | None] = mapped_column(Integer)
     letterboxd_rating: Mapped[float | None] = mapped_column(Float)
-    match_confidence: Mapped[str | None] = mapped_column(String(16))  # letterboxd | imdb | search | manual
+    match_confidence: Mapped[str | None] = mapped_column(
+        String(16)
+    )  # letterboxd | imdb | search | source | manual
     is_foreign: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     is_independent: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     is_excluded: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
@@ -134,6 +136,28 @@ class SourceRecord(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class MatchCandidate(Base):
+    __tablename__ = "match_candidates"
+    __table_args__ = (
+        UniqueConstraint(
+            "source",
+            "external_id",
+            "tmdb_id",
+            name="uq_match_candidate_source_external_tmdb",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(String(32), index=True)
+    external_id: Mapped[str] = mapped_column(String(200), index=True)
+    tmdb_id: Mapped[int] = mapped_column(Integer)
+    score: Mapped[float] = mapped_column(Float)
+    title: Mapped[str] = mapped_column(String(300))
+    year: Mapped[int | None] = mapped_column(Integer)
+    reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class SyncRun(Base):
     __tablename__ = "sync_runs"
 
@@ -167,3 +191,7 @@ class AppState(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str | None] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+# Register collection membership table with Base.metadata for create_all/Alembic.
+from . import collection_membership  # noqa: E402,F401

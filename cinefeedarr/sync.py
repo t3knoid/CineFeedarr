@@ -11,15 +11,18 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from .classify import is_foreign, is_independent
 from .config import Settings, get_settings
+from .matching import TMDBMatchingService, persist_candidates
 from .models import Engagement, Genre, Movie, SourceRecord, SyncRun, utcnow
 from .overrides import OverrideSpec, coerce, load_yaml_overrides
 from .sources.base import SourceAdapter, SourceEntry
+from .sources.source_normalization import normalize_entry
 from .state import (  # noqa: F401  (re-exported for callers and tests)
     CATALOG_VERSION_KEY,
     MEAN_RATING_KEY,
@@ -29,6 +32,9 @@ from .state import (  # noqa: F401  (re-exported for callers and tests)
     set_state,
 )
 from .tmdb import TMDBClient, TMDBError, TMDBMovie, TMDBNotFound
+
+if TYPE_CHECKING:
+    from .multi_source import MultiSourceRunner
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +57,8 @@ class Resolution:
     rating: float | None
     details: TMDBMovie | None = None  # already fetched while checking the id
     error: str = "no TMDB match"
+    skip_details: bool = False
+    pending: bool = False
 
 
 # ---------------------------------------------------------------- enrichment
@@ -138,6 +146,7 @@ class SyncPipeline:
         self.tmdb = tmdb
         self.settings = settings or get_settings()
         self.genre_cache: dict[int, Genre] = {}
+        self.approved_matches: dict[str, int] = {}
 
     # -- public
 
@@ -155,6 +164,14 @@ class SyncPipeline:
                 if mode in ("incremental", "full") and self.source is not None:
                     self._fetch(session, run, mode)
                     self._match(session, run)
+                    # Reconcile only this source after matching; never touch other collections.
+                    if self.source is not None:
+                        from .collection_membership import reconcile_memberships
+                        from .source_collections import collection_for_source
+
+                        collection = collection_for_source(self.source.name)
+                        reconcile_memberships(session, source=self.source.name, collection=collection)
+                        session.commit()
                 self._remove_orphans(session)
                 self._refresh(session, run)
                 self._expire_stale(session)
@@ -186,7 +203,10 @@ class SyncPipeline:
         )
         now = utcnow()
         seen = 0
-        for entry in self.source.iter_entries(mode, known):
+        for raw_entry in self.source.iter_entries(mode, known):
+            entry = normalize_entry(raw_entry)
+            if entry.source != self.source.name:
+                raise ValueError(f"source adapter {self.source.name!r} yielded source {entry.source!r}")
             seen += 1
             rec = session.scalar(
                 select(SourceRecord).where(
@@ -225,15 +245,23 @@ class SyncPipeline:
 
     def _match(self, session: Session, run: SyncRun) -> None:
         assert self.source is not None
-        forced = self._forced_matches(session)
-        records = list(
-            session.scalars(
-                select(SourceRecord).where(
-                    SourceRecord.source == self.source.name,
-                    or_(SourceRecord.status == "unmatched", SourceRecord.external_id.in_(list(forced))),
+        forced = self._forced_matches(session) if self.source.name == "letterboxd" else {}
+        if self.source.name == "letterboxd":
+            records = list(
+                session.scalars(
+                    select(SourceRecord).where(
+                        SourceRecord.source == self.source.name,
+                        or_(
+                            SourceRecord.status == "unmatched",
+                            SourceRecord.external_id.in_(list(forced)),
+                        ),
+                    )
                 )
             )
-        )
+        else:
+            records = list(
+                session.scalars(select(SourceRecord).where(SourceRecord.source == self.source.name))
+            )
         log.info("matching %s records", len(records))
         for i, rec in enumerate(records, 1):
             try:
@@ -244,6 +272,8 @@ class SyncPipeline:
                 rec.error = str(exc)[:1000]
                 run.failed += 1
             except Exception as exc:  # network glitches etc.: leave unmatched for the next run
+                if self.source is not None and self.source.name != "letterboxd":
+                    raise
                 log.warning("match failed for %s: %s", rec.external_id, exc)
                 rec.error = f"{type(exc).__name__}: {exc}"[:1000]
                 run.failed += 1
@@ -298,20 +328,28 @@ class SyncPipeline:
         return Resolution(None, "search", hint.rating, error=error)
 
     def _match_one(self, session: Session, rec: SourceRecord, forced_id: int | None, run: SyncRun) -> None:
-        res = Resolution(forced_id, "manual", None) if forced_id else self._resolve_tmdb_id(session, rec)
+        if forced_id:
+            res = Resolution(forced_id, "manual", None)
+        elif self.source is not None and self.source.name != "letterboxd":
+            res = self._resolve_approved_source(session, rec)
+        else:
+            res = self._resolve_tmdb_id(session, rec)
         tmdb_id, confidence, lb_rating = res.tmdb_id, res.confidence, res.rating
         if lb_rating is not None:
             rec.payload_json = {**(rec.payload_json or {}), "letterboxd_rating": lb_rating}
         if not tmdb_id:
             rec.status = "unmatched"
             rec.error = res.error
-            run.failed += 1
+            if not res.pending:
+                run.failed += 1
             return
         # Fetch TMDB details before creating any row, so an id TMDB doesn't know leaves nothing behind.
         details = res.details
-        if details is None and self._needs_details(session, tmdb_id):
+        if details is None and not res.skip_details and self._needs_details(session, tmdb_id):
             assert self.tmdb is not None
             details = self.tmdb.movie(tmdb_id)
+        if details is not None and details.tmdb_id != tmdb_id:
+            raise ValueError(f"TMDB returned id {details.tmdb_id} for requested id {tmdb_id}")
         movie = session.scalar(select(Movie).where(Movie.tmdb_id == tmdb_id))
         created = movie is None
         if movie is None:
@@ -343,6 +381,66 @@ class SyncPipeline:
             run.added += 1
         else:
             run.updated += 1
+
+    def _resolve_approved_source(self, session: Session, rec: SourceRecord) -> Resolution:
+        """Resolve exact source ids or discover review candidates without auto-approval."""
+        assert self.source is not None
+        from .match_approvals import MatchApproval
+
+        approval = session.scalar(
+            select(MatchApproval).where(
+                MatchApproval.source == rec.source,
+                MatchApproval.external_id == rec.external_id,
+            )
+        )
+        if approval is not None:
+            approved_id = approval.tmdb_id
+            if isinstance(approved_id, bool) or not isinstance(approved_id, int) or approved_id <= 0:
+                raise ValueError("Approved TMDB IDs must be positive integers")
+            movie = session.scalar(select(Movie).where(Movie.tmdb_id == approved_id))
+            if movie is not None:
+                return Resolution(approved_id, "manual", None, skip_details=True)
+            if self.tmdb is None:
+                rec.movie_id = None
+                rec.status = "unmatched"
+                rec.error = "approved TMDB ID not yet present in catalog"
+                return Resolution(None, "none", None, error=rec.error, pending=True)
+            try:
+                details = self.tmdb.movie(approved_id)
+            except TMDBNotFound:
+                rec.movie_id = None
+                rec.status = "unmatched"
+                rec.error = "approved TMDB ID not found or invalid"
+                return Resolution(None, "none", None, error=rec.error, pending=True)
+            if details.tmdb_id != approved_id:
+                rec.movie_id = None
+                rec.status = "unmatched"
+                rec.error = "approved TMDB ID not found or invalid"
+                return Resolution(None, "none", None, error=rec.error, pending=True)
+            return Resolution(approved_id, "manual", None, details)
+
+        entry = SourceEntry(
+            rec.source,
+            rec.external_id,
+            rec.raw_title,
+            rec.raw_year,
+            rec.payload_json or {},
+        )
+        hint = self.source.match_hint(entry)
+        if hint.tmdb_id:
+            return Resolution(hint.tmdb_id, "source", hint.rating)
+        if hint.imdb_id and self.tmdb is not None:
+            tmdb_id = self.tmdb.find_by_imdb(hint.imdb_id)
+            if tmdb_id:
+                return Resolution(tmdb_id, "imdb", hint.rating)
+
+        if self.tmdb is not None:
+            candidates = TMDBMatchingService(self.tmdb).discover(entry)
+            persist_candidates(session, entry, candidates)
+        rec.movie_id = None
+        rec.status = "unmatched"
+        rec.error = "pending manual TMDB approval"
+        return Resolution(None, "none", hint.rating, error=rec.error, pending=True)
 
     def _remove_orphans(self, session: Session) -> None:
         """Delete movie rows that a failed match left behind: never enriched, no source record linked,
@@ -492,8 +590,38 @@ class SyncPipeline:
 
 
 def build_pipeline(
-    session_factory, settings: Settings | None = None, with_source: bool = True
-) -> SyncPipeline:
+    session_factory,
+    settings: Settings | None = None,
+    with_source: bool = True,
+    *,
+    sources: dict[str, SourceAdapter] | None = None,
+) -> SyncPipeline | MultiSourceRunner:
+    """Legacy single-source by default; explicit sources opt into multi-source.
+
+    IFFR is never enabled automatically. Callers must provide an approved
+    source and matching policy before registering a new production source.
+    """
+    if sources is not None:
+        from .multi_source import MultiSourceRunner
+
+        if not sources:
+            raise ValueError("sources must contain at least one adapter")
+        if len(sources) != len({adapter.name for adapter in sources.values()}):
+            raise ValueError("Duplicate source adapter names")
+        if any(name != adapter.name for name, adapter in sources.items()):
+            raise ValueError("Source registry keys must match adapter names")
+        settings = settings or get_settings()
+        tmdb = (
+            TMDBClient(settings.tmdb_api_key, settings.user_agent, settings.tmdb_request_delay)
+            if settings.tmdb_api_key
+            else None
+        )
+        return MultiSourceRunner(
+            {
+                name: (lambda adapter=adapter: SyncPipeline(session_factory, adapter, tmdb, settings))
+                for name, adapter in sources.items()
+            }
+        )
     from .sources.http import PoliteClient
     from .sources.letterboxd import LetterboxdListSource
 
