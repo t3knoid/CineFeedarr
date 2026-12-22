@@ -1,6 +1,7 @@
-def test_real_iffr_fixtures():
-    from pathlib import Path
+from pathlib import Path
 
+
+def test_real_iffr_fixtures():
     from cinefeedarr.sources.iffr import IFFRSource
 
     fixtures = Path(__file__).parent / "fixtures" / "iffr"
@@ -63,6 +64,39 @@ def test_iffr_source_merges_multiple_collection_memberships():
         "Tiger Competition",
         "Harbour",
     ]
+
+
+def test_all_workflow_iffr_sections_are_parsed():
+    from cinefeedarr.iffr_listing_providers import FixtureProvider
+    from cinefeedarr.sources.iffr import IFFRSource
+
+    fixtures = Path(__file__).parent / "fixtures" / "iffr"
+    counts = {
+        "tiger-competition": 2,
+        "big-screen-competition": 2,
+        "bright-future": 2,
+        "harbour": 7,
+        "cinema-regained": 5,
+        "limelight": 5,
+        "tiger-short-competition": 3,
+        "short-mid-length": 11,
+    }
+    providers = {
+        (2025, section): FixtureProvider(
+            [fixtures / f"2025-{section}-page-{page}.html" for page in range(1, count + 1)]
+        )
+        for section, count in counts.items()
+    }
+    source = IFFRSource(
+        festival_years=[2025],
+        festival_sections=list(counts),
+        providers=providers,
+        min_runtime=0,
+    )
+    entries = list(source.iter_entries("full", set()))
+    assert len(entries) == 380
+    assert len({entry.external_id for entry in entries}) == 380
+    assert {entry.payload["festival_section"] for entry in entries} == set(counts)
 
 
 def test_iffr_source_accepts_runtime_filtered_page():

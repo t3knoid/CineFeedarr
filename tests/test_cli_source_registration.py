@@ -1,6 +1,7 @@
 """Deterministic Issue #23 CLI/source-registry tests; no network or DB writes."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -168,3 +169,28 @@ def test_all_sources_requires_iffr_config(monkeypatch):
         assert cli.main(["sync", "--all-sources"]) == 2
     finally:
         get_settings.cache_clear()
+
+
+def test_workflow_syncs_all_sources_from_iffr_snapshots():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (Path(__file__).parents[1] / ".github/workflows/build.yml").read_text(encoding="utf-8")
+    )
+    env = workflow["jobs"]["build"]["env"]
+    sync_step = next(step for step in workflow["jobs"]["build"]["steps"] if step.get("name") == "Sync")
+    assert "sync --all-sources --full" in sync_step["run"]
+    assert "sync --all-sources" in sync_step["run"]
+    sections = env["IFFR_FESTIVAL_SECTIONS"].split(",")
+    assert sections == [
+        "tiger-competition",
+        "big-screen-competition",
+        "bright-future",
+        "harbour",
+        "cinema-regained",
+        "limelight",
+        "tiger-short-competition",
+        "short-mid-length",
+    ]
+    mapping = json.loads(env["IFFR_FIXTURE_PATHS_JSON"])
+    assert set(mapping) == set(sections)

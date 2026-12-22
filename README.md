@@ -9,7 +9,7 @@ Explore carefully curated collections of critically acclaimed, independent, and 
 - **Ready-made lists:** the top 100, the 1990s and 2000s, the last 5 years, and foreign and independent films. You can also build your own from date, release year, rating, votes, genre, language and country.
 - **More collections planned:** Criterion Collection selections, Cannes favorites, Sundance discoveries and classic cinema (see [requirements](docs/requirements.md#collections)).
 - **Radarr:** every list is a feed URL for Radarr's *StevenLu Custom* (JSON) or *RSS List* import.
-- **How it's built:** a static site rebuilt daily by GitHub Actions with the same commands you run locally, plus one small Azure Function for custom feeds and filtered queries. The unattended workflow syncs Letterboxd; IFFR browser syncs run locally with a persistent verified profile. Hosted free on Azure Static Web Apps.
+- **How it's built:** a static site rebuilt daily by GitHub Actions with the same commands you run locally, plus one small Azure Function for custom feeds and filtered queries. The unattended workflow syncs all registered sources using repository IFFR fixture snapshots; live IFFR browser syncs run locally with a persistent verified profile. Hosted free on Azure Static Web Apps.
 
 ## Build and view it locally
 

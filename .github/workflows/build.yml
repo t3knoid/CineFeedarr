@@ -30,6 +30,18 @@ jobs:
       SITE_URL: https://cinefeedarr.app
       TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
       BUILD_TOKEN: ${{ secrets.BUILD_TOKEN }}
+      IFFR_FESTIVAL_YEARS: "2025"
+      IFFR_FESTIVAL_SECTIONS: "tiger-competition,big-screen-competition,bright-future,harbour,cinema-regained,limelight,tiger-short-competition,short-mid-length"
+      IFFR_MIN_RUNTIME: "0"
+      IFFR_FIXTURE_PATHS_JSON: >-
+        {"tiger-competition":"tests/fixtures/iffr/2025-tiger-competition-page-1.html,tests/fixtures/iffr/2025-tiger-competition-page-2.html",
+        "big-screen-competition":"tests/fixtures/iffr/2025-big-screen-competition-page-1.html,tests/fixtures/iffr/2025-big-screen-competition-page-2.html",
+        "bright-future":"tests/fixtures/iffr/2025-bright-future-page-1.html,tests/fixtures/iffr/2025-bright-future-page-2.html",
+        "harbour":"tests/fixtures/iffr/2025-harbour-page-1.html,tests/fixtures/iffr/2025-harbour-page-2.html,tests/fixtures/iffr/2025-harbour-page-3.html,tests/fixtures/iffr/2025-harbour-page-4.html,tests/fixtures/iffr/2025-harbour-page-5.html,tests/fixtures/iffr/2025-harbour-page-6.html,tests/fixtures/iffr/2025-harbour-page-7.html",
+        "cinema-regained":"tests/fixtures/iffr/2025-cinema-regained-page-1.html,tests/fixtures/iffr/2025-cinema-regained-page-2.html,tests/fixtures/iffr/2025-cinema-regained-page-3.html,tests/fixtures/iffr/2025-cinema-regained-page-4.html,tests/fixtures/iffr/2025-cinema-regained-page-5.html",
+        "limelight":"tests/fixtures/iffr/2025-limelight-page-1.html,tests/fixtures/iffr/2025-limelight-page-2.html,tests/fixtures/iffr/2025-limelight-page-3.html,tests/fixtures/iffr/2025-limelight-page-4.html,tests/fixtures/iffr/2025-limelight-page-5.html",
+        "tiger-short-competition":"tests/fixtures/iffr/2025-tiger-short-competition-page-1.html,tests/fixtures/iffr/2025-tiger-short-competition-page-2.html,tests/fixtures/iffr/2025-tiger-short-competition-page-3.html",
+        "short-mid-length":"tests/fixtures/iffr/2025-short-mid-length-page-1.html,tests/fixtures/iffr/2025-short-mid-length-page-2.html,tests/fixtures/iffr/2025-short-mid-length-page-3.html,tests/fixtures/iffr/2025-short-mid-length-page-4.html,tests/fixtures/iffr/2025-short-mid-length-page-5.html,tests/fixtures/iffr/2025-short-mid-length-page-6.html,tests/fixtures/iffr/2025-short-mid-length-page-7.html,tests/fixtures/iffr/2025-short-mid-length-page-8.html,tests/fixtures/iffr/2025-short-mid-length-page-9.html,tests/fixtures/iffr/2025-short-mid-length-page-10.html,tests/fixtures/iffr/2025-short-mid-length-page-11.html"}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,9 +61,9 @@ jobs:
       - name: Sync
         run: |
           if [ "${{ github.event.schedule }}" = "0 7 * * 0" ] || [ "${{ inputs.full }}" = "true" ]; then
-            python -m cinefeedarr sync --source letterboxd --full
+            python -m cinefeedarr sync --all-sources --full
           else
-            python -m cinefeedarr sync --source letterboxd
+            python -m cinefeedarr sync --all-sources
           fi
 
       # A failed step stops the job here, so the live site keeps its last good version (BLD-4).

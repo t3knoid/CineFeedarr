@@ -6,6 +6,10 @@ What infrastructure CineFeedarr needs, so you can choose where to publish it. Az
 - [Infrastructure requirements](#infrastructure-requirements)
 - [The Function](#the-function)
 - [Limits on the Free plan](#limits-on-the-free-plan)
+- [Rate limiting the Function](#rate-limiting-the-function)
+  - [Turn on the Cloudflare proxy](#turn-on-the-cloudflare-proxy)
+  - [Add the rule](#add-the-rule)
+  - [Things to watch](#things-to-watch)
 - [Publishing somewhere else](#publishing-somewhere-else)
 
 ## What runs where
@@ -40,7 +44,7 @@ Nothing runs between builds except the Function, which answers requests from the
 | Function | Runs `dist/api/` on Python 3.11 for every `/api/*` route. See [The Function](#the-function). |
 | Storage | None between builds. The database ships inside each deploy, read-only. |
 | Secrets | `TMDB_API_KEY` and `BUILD_TOKEN` for the build; `BUILD_TOKEN` also as a setting on the Function; a deployment credential for the host. |
-| Scheduling | Something that runs the five commands daily, and with `sync --source letterboxd --full` weekly. [build.yml](../.github/workflows/build.yml) does this in GitHub Actions, one run at a time. IFFR browser sync remains a local, verified-profile operation. |
+| Scheduling | Something that runs the five commands daily, and with `sync --all-sources --full` weekly. [build.yml](../.github/workflows/build.yml) does this in GitHub Actions, one run at a time. The workflow uses IFFR fixture snapshots; live IFFR browser sync remains a local, verified-profile operation. |
 | Outbound from browsers | Posters load from `image.tmdb.org`, so they don't count against the site's bandwidth. |
 
 ## The Function

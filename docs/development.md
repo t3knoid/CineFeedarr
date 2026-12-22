@@ -452,9 +452,9 @@ An adapter for Angelika's own "now playing" page wasn't built: the site renders 
 | Workflow | Trigger | Does |
 | --- | --- | --- |
 | [ci.yml](../.github/workflows/ci.yml) | push to `main`, pull requests | `ruff check`, `ruff format --check`, `pytest`, on Python 3.11 and 3.12 |
-| [build.yml](../.github/workflows/build.yml) | daily 06:00 UTC, Sundays 07:00 UTC (full), manual | `fetch-db`, `sync --source letterboxd` (`--full` on Sundays or when asked), `build`, `deploy` |
+| [build.yml](../.github/workflows/build.yml) | daily 06:00 UTC, Sundays 07:00 UTC (full), manual | `fetch-db`, `sync --all-sources` (`--full` on Sundays or when asked), `build`, `deploy` |
 
-`build.yml` runs in one concurrency group, so builds never overlap. Each step is a command you can run yourself; a failing step stops the job before `deploy`, and the live site keeps its last good version. The unattended workflow explicitly selects Letterboxd. IFFR uses a persistent browser profile and requires a visible, verified browser session, so run `python -m cinefeedarr sync --source iffr` locally when updating IFFR records.
+`build.yml` runs in one concurrency group, so builds never overlap. Each step is a command you can run yourself; a failing step stops the job before `deploy`, and the live site keeps its last good version. The unattended workflow uses repository IFFR fixture snapshots for every configured programme section. Live IFFR browser sync uses a persistent profile and requires a visible, verified browser session, so run `python -m cinefeedarr sync --source iffr` locally when updating live IFFR records.
 
 ## Design notes
 

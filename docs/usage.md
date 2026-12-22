@@ -274,7 +274,7 @@ In the repository's **Settings → Secrets and variables → Actions**, add thes
 
 ### First deploy
 
-Run the **Build and deploy** workflow from the Actions tab and tick **Re-scan every page of the source list**. The unattended workflow explicitly syncs Letterboxd because IFFR's browser provider requires a persistent verified profile. On the first run `fetch-db` finds no live database, so `sync --source letterboxd` builds one from scratch, then `build` and `deploy` publish the site. After that the workflow runs daily at 06:00 UTC and does a full Letterboxd re-scan on Sundays at 07:00 UTC.
+Run the **Build and deploy** workflow from the Actions tab and tick **Re-scan every page of the source list**. The unattended workflow syncs all registered sources using repository IFFR fixture snapshots, because IFFR's live browser provider requires a persistent verified profile. On the first run `fetch-db` finds no live database, so `sync --all-sources` builds the catalog from scratch, then `build` and `deploy` publish the site. After that the workflow runs daily at 06:00 UTC and does a full all-source re-scan on Sundays at 07:00 UTC.
 
 ### Bind cinefeedarr.app
 
