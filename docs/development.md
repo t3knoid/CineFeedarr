@@ -102,7 +102,7 @@ Every source implements the `SourceAdapter` protocol and yields `SourceEntry` ob
 
 Each source is upserted into `source_records`, keyed on (`source`, `external_id`). The adapter's source name must match the entry's `source`. A record already linked to a movie keeps its association and its engagement's `last_seen_at` is bumped. Nothing is deleted by a normal sync.
 
-The legacy [Letterboxd adapter](../cinefeedarr/sources/letterboxd.py) scrapes the public [Angelika Film Center NY openings](https://letterboxd.com/rundmc/list/angelika-film-center-ny-openings/) list. Letterboxd has no public API, so it reads the list's HTML pages, 100 films each.
+The [Letterboxd adapter](../cinefeedarr/sources/letterboxd.py) scrapes the public [Angelika Film Center NY openings](https://letterboxd.com/rundmc/list/angelika-film-center-ny-openings/) list. Letterboxd has no public API, so it reads the list's HTML pages, 100 films each.
 
 Each poster on a page is an element like this:
 
@@ -287,7 +287,11 @@ The main steps are:
 6. The original `build()` swaps `dist.tmp/` to `dist/` only after rendering and database bundling succeed.
 7. `_build_with_collection_feeds()` then writes collection-scoped RSS/JSON files to `dist/site/feeds`.
 
-The collection-specific part of the home page is built in the same `render_site()` call. It loops over `COLLECTION_FEEDS`, selects movies through `movies_for_collection()`, renders a `collection.html` page for every collection, and passes collection cards to `index.html`.
+The collection-specific part of the home page is built in the same `render_site()` call. It loops
+over `COLLECTION_FEEDS`, selects movies through `movies_for_collection()`, renders a
+`collection.html` page for every collection, and passes collection cards to `index.html`. The home
+page is intentionally concise: it presents collection titles, counts, poster samples and feed
+links. Long source descriptions and source attribution belong on `about.html`.
 
 ### Web page components
 
@@ -300,7 +304,8 @@ The collection-specific part of the home page is built in the same `render_site(
 | [cinefeedarr/collection_feeds.py](../cinefeedarr/collection_feeds.py) | Selects movies by collection membership and renders collection RSS/JSON |
 | [cinefeedarr/static_collection_feeds.py](../cinefeedarr/static_collection_feeds.py) | Writes collection-scoped static RSS/JSON files |
 | [cinefeedarr/templates/base.html](../cinefeedarr/templates/base.html) | Shared document shell, navigation, footer, attribution and CSS |
-| [cinefeedarr/templates/index.html](../cinefeedarr/templates/index.html) | Home page: Angelika preset cards and collection feed cards |
+| [cinefeedarr/templates/index.html](../cinefeedarr/templates/index.html) | Home page: hero, collection feed cards, preset cards and Radarr setup |
+| [cinefeedarr/templates/about.html](../cinefeedarr/templates/about.html) | All collection/source descriptions, attribution, date rules, acclaim rules and sync status |
 | [cinefeedarr/templates/preset.html](../cinefeedarr/templates/preset.html) | Full preset page with feed box, Radarr steps and poster grid |
 | [cinefeedarr/templates/collection.html](../cinefeedarr/templates/collection.html) | Full collection page with description, source link, feed box and poster grid |
 | [cinefeedarr/templates/_macros.html](../cinefeedarr/templates/_macros.html) | Reusable feed box, Radarr steps, movie card and pager markup |
@@ -309,6 +314,19 @@ The collection-specific part of the home page is built in the same `render_site(
 
 The reusable `movie_card` macro is the common poster/title component. Both preset and collection pages call it, and the home page uses it in poster sample strips. The `feed_box` macro is the common RSS/JSON component used by preset and collection cards.
 
+Page responsibilities are deliberately separated:
+
+- **Home (`index.html`)** presents the hero, collection feed cards, preset cards and Radarr setup.
+  It should not repeat long source descriptions; those belong on About.
+- **About (`about.html`)** explains all configured collections, source attribution, TMDB attribution,
+  date semantics, acclaim rules and sync status.
+- **Preset (`preset.html`)** shows one Angelika preset's description, feed URLs, Radarr steps and
+  complete poster grid.
+- **Collection (`collection.html`)** shows one collection's description, source link, feed URLs,
+  Radarr steps and complete poster grid.
+- **Data (`data.html`)** lists feed URLs and open-data paths; it is not a collection description page.
+- **Base (`base.html`)** supplies navigation, footer, shared attribution and CSS only.
+
 ### Adding a feed or collection to the website
 
 For a new collection feed:
@@ -316,7 +334,9 @@ For a new collection feed:
 1. Add a collection metadata entry to `COLLECTION_FEEDS` in [cinefeedarr/presets.py](../cinefeedarr/presets.py): `name`, `description`, `source`, and `source_url`.
 2. Ensure source synchronization creates `collection_memberships` rows with that collection slug.
 3. Run `build`; `render_site()` will create the collection card and full page, and `write_collection_feeds()` will create its RSS/JSON files.
-4. Add focused build tests that check the home card, full page, RSS/JSON files and poster rendering.
+4. Update About with the source and collection description.
+5. Add focused build tests that check the home card, full page, RSS/JSON files, About source text
+   and poster rendering.
 
 For a new source with several feed sections, use one source identity and one collection slug per edition/section. The IFFR pattern is `iffr-<year>-<section>`. Keep source provenance in `source_records` and collection membership in `collection_memberships`; do not encode source-specific fields in the web templates.
 
@@ -332,7 +352,10 @@ The current design works for the expected seven or more collection feeds:
 
 The design has two intentional limits that should be addressed before the website grows much beyond the current IFFR set:
 
-- **Collection grouping is still hard-coded.** The home template currently places every `COLLECTION_FEEDS` entry under the "International & Arthouse" heading, except Angelika preset cards. A future Criterion or Cannes source needs a collection-group field and a generic grouping loop, rather than another template branch.
+- **Collection grouping is still hard-coded.** The home template currently renders every
+  `COLLECTION_FEEDS` entry in one collection section, except Angelika preset cards. A future
+  Criterion or Cannes source needs a collection-group field and a generic grouping loop, rather
+  than another template branch.
 - **Collection feed generation is post-swap.** `_build_with_collection_feeds()` runs after the original `build()` has swapped `dist.tmp/` to `dist/`. A collection feed failure therefore fails the command after the core site has already been replaced. For a stronger build guarantee, move collection feed generation into the core temporary-directory build before the swap.
 - **Full collection pages are unpaginated.** `collection.html` renders every movie in the collection. This is acceptable for the current IFFR section sizes, but a large future collection should use pagination or a capped display with a link to filtered data.
 

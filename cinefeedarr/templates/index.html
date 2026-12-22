@@ -7,17 +7,8 @@
     Browse, discover, and import movie lists directly into Radarr.</p>
 </section>
 
-<section class="collection">
-  <h2>Angelika Film Center, NYC</h2>
-  <p class="muted">{{ "{:,}".format(status.movies_listed) }} films from the Angelika's history at
-    18 W Houston St, curated from the Letterboxd list and enriched with TMDB data.</p>
-</section>
-
 {% if collection_feeds %}
 <section class="collection">
-  <h2>International & Arthouse</h2>
-  <p class="muted">Curated IFFR programme collections of international, independent and arthouse films,
-    matched to TMDB for Radarr.</p>
   {% for collection in collection_feeds %}
   <section class="preset">
     <div class="preset-head">

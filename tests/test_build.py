@@ -132,10 +132,13 @@ def test_pages_show_branding_and_tmdb_notice(built):
     assert "/presets/angelika-top-100/" in home
     assert "International &amp; Arthouse" in home
     assert "IFFR 2025 Tiger Competition" in home
-    assert "curated from the Letterboxd list" in home
-    assert "Curated IFFR programme collections" in home
+    assert "curated from the Letterboxd list" not in home
+    assert "Curated IFFR programme collections" not in home
     assert "Innovative films from emerging international filmmakers." in home
     assert 'href="/presets/iffr-2025-tiger-competition/"' in home
+    about = (site / "about/index.html").read_text(encoding="utf-8")
+    assert "International & Arthouse" in about
+    assert "International Film Festival Rotterdam" in about
     collection_page = (site / "presets/iffr-2025-tiger-competition/index.html").read_text(encoding="utf-8")
     assert "Pulp Fiction" in collection_page
     assert 'src="https://image.tmdb.org/t/p/w342/poster2.jpg"' in collection_page
