@@ -31,10 +31,14 @@ Ratings, vote counts, genres, overviews and posters come from TMDB, whose terms 
 | --- | --- | --- |
 | `/feeds/<preset>.rss` | Radarr **RSS List** | Static file |
 | `/feeds/<preset>.json` | Radarr **StevenLu Custom** | Static file |
+| `/feeds/<collection>.rss` | Collection-scoped RSS List | Static file |
+| `/feeds/<collection>.json` | Collection-scoped StevenLu Custom | Static file |
 | `/feeds/custom.rss?<filters>` | RSS List, any filter | Function |
 | `/feeds/custom.json?<filters>` | StevenLu Custom, any filter | Function |
 
 The presets are `angelika-top-100`, `angelika-90s-2000s`, `angelika-last-5-years` and `angelika-foreign-indie`; `/data/v1/presets.json` lists them with their definitions. Custom feeds take any [filter parameter](#filter-parameters), plus `preset=<slug>` to filter inside a list and `download=1` to get the file as an attachment named `cinefeedarr-custom-<date>.rss` or `.json`. Custom feeds hold at most 1,000 films. Feeds are cached for an hour.
+
+Collection feeds are generated from source membership. In addition to `international-arthouse`, IFFR edition/section feeds use names such as `iffr-2025-tiger-competition` and `iffr-2025-harbour`. A movie may appear in the aggregate collection and one or more programme-section collections.
 
 **RSS item:**
 

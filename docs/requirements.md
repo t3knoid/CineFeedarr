@@ -14,11 +14,7 @@ CineFeedarr lets people explore carefully curated collections of critically accl
 - downloadable files;
 - public JSON data for other apps.
 
-The first collection is every film that played at the Angelika Film Center, 18 W Houston St, New York,
-since September 1989. The architecture also supports source-provenance-aware membership and
-collection feeds for International & Arthouse. Future collections include Criterion Collection
-selections, Cannes Film Festival favorites, Sundance discoveries and classic cinema (see
-[Collections](#collections)).
+The first collection is every film that played at the Angelika Film Center, 18 W Houston St, New York, since September 1989. The architecture also supports source-provenance-aware membership and collection feeds for International & Arthouse. Future collections include Criterion Collection selections, Cannes Film Festival favorites, Sundance discoveries and classic cinema (see [Collections](#collections)).
 
 ### Goals
 
@@ -69,7 +65,7 @@ flowchart LR
 | Database between builds | Deployed with the Function and downloaded by the next build through a token-protected Function endpoint. It is never publicly downloadable. A full sync rebuilds it when the download is missing or invalid. |
 | Preset slugs | Prefixed with the collection from launch (`angelika-top-100`), so feed URLs never change when collections are added. |
 | Multi-source ingestion | Source identity, collection identity and verified movie identity are separate. One source pipeline may synchronize at a time, or several registered sources may run independently in one execution. |
-| Match verification | Exact trusted source ids may resolve directly. Heuristic TMDB candidates are stored for review and never become catalog movies without a source-scoped approval. |
+| Match verification | Exact trusted source ids may resolve directly. Strong, uniquely separated heuristic matches are accepted automatically; ambiguous candidates remain available for review and require a source-scoped approval. |
 | TMDB terms | Non-commercial use with TMDB attribution; cached TMDB data is refreshed within 6 months. TMDB data (ratings, votes, genres, posters, overviews) appears only on CineFeedarr's own pages; feeds and open JSON carry facts and ids only; the database is never published. |
 | Public data | Open JSON files and one open Function endpoint; no API keys, accounts or bot checks. |
 | Acclaim threshold | TMDB rating ≥ 7.0 with ≥ 500 votes, both configurable |
@@ -92,18 +88,15 @@ flowchart LR
 
 ### Collections
 
-A collection is a curated set of films from one or more sources, with its own predefined lists.
-Angelika Film Center, NYC remains the primary collection. International & Arthouse has source
-membership and collection feed support, while collection-scoped preset/filter behavior remains
-incomplete.
+A collection is a curated set of films from one or more sources, with its own predefined lists. Angelika Film Center, NYC remains the primary collection. International & Arthouse has source membership and collection feed support, while collection-scoped preset/filter behavior remains incomplete.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
 | COL-1 | Provide the Angelika Film Center, NYC collection: films that played there since 1989, with presets A–D below. | Done |
-| COL-2 | Show collections as sections of the home page, each with its own presets and feeds. | Done (one section) |
+| COL-2 | Show collections as sections of the home page, each with its own presets and feeds. | Done (Angelika presets and IFFR collection feed cards) |
 | COL-3 | Scope presets, filters and feeds to a collection, so films added for one collection don't appear in another's lists. Each film is stored once and can belong to several collections. | Partial: source-aware membership and collection feeds exist; preset/filter scoping remains |
 | COL-4 | Prefix every preset slug with its collection from launch: `angelika-top-100`, `angelika-90s-2000s`, `angelika-last-5-years`, `angelika-foreign-indie`. Feed URLs, page URLs and file names use these slugs. | Done |
-| COL-5 | Add a collection by writing a source adapter and preset definitions, with no change to the rest of the app. | Partial: source adapters and membership exist; preset definitions and collection scoping remain |
+| COL-5 | Add a collection by writing a source adapter and preset definitions, with no change to the rest of the app. | Partial: source adapters, membership and collection feed components exist; preset/filter scoping remains |
 
 Additional collection support:
 
@@ -131,8 +124,11 @@ Each planned source will need its terms of use checked before it is scraped or i
 | SRC-8 | Normalize every adapter's `SourceEntry` before storage, with consistent required and optional metadata fields, `None` for missing values, and preservation of source-specific keys. | Done |
 | SRC-9 | Synchronize multiple registered source adapters in one execution while keeping source identity and source state independent. | Done |
 | SRC-10 | Isolate source failures so one source's failed sync does not invalidate another source's successful updates. | Done |
-| SRC-11 | Preserve the legacy default sync behavior and existing Letterboxd identifiers, mappings, engagements and feeds when only Letterboxd is enabled. | Done |
-| SRC-12 | Support IFFR listings through saved fixtures or a bounded permission-gated live provider, with stable canonical film URLs and festival metadata. | Done |
+| SRC-11 | Preserve existing Letterboxd identifiers, mappings, engagements and feeds when Letterboxd is synchronized alone or alongside other sources. | Done |
+| SRC-12 | Support IFFR listings through saved fixtures or a persistent Playwright browser provider, with stable canonical film URLs and festival metadata. | Done |
+| SRC-13 | Support multiple IFFR festival editions and programme sections in one source adapter, deduplicating films while preserving section memberships. | Done |
+| SRC-14 | Preserve IFFR source provenance, festival edition and programme name in normalized source records and collection memberships. | Done |
+| SRC-15 | Generate collection-specific IFFR Radarr feeds without changing existing Angelika preset feed URLs. | Done |
 
 The list's sorted views are behind a Cloudflare challenge for automated clients. Incremental sync therefore reads the default list order from the end; it doesn't use the "sorted by date added" view. The scraper never tries to get past a challenge.
 
@@ -149,7 +145,7 @@ The list's sorted views are behind a Cloudflare challenge for automated clients.
 | DB-7 | The Function serves `/api/internal/catalog-db` only to requests carrying the build token (a Static Web Apps app setting and a GitHub secret), compares it in constant time, and answers everything else with 404. | Done |
 | DB-8 | Preserve existing source records, TMDB mappings, manual overrides and engagements while adding multi-source tables and indexes. Schema changes are additive and non-destructive. | Done |
 | DB-9 | Link multiple source records to one verified TMDB movie without duplicate movie rows, and preserve source records awaiting TMDB verification. | Done |
-| DB-10 | Persist source-scoped TMDB approvals and heuristic candidates separately so manual verification can be reviewed without approving candidates automatically. | Done |
+| DB-10 | Persist source-scoped TMDB approvals and heuristic candidates separately; strong unique candidates can match automatically, while ambiguous candidates require manual approval. | Done |
 
 ### TMDB terms
 
@@ -163,18 +159,18 @@ TMDB's [API terms](https://www.themoviedb.org/api-terms-of-use) allow free use f
 | TMDB-4 | Never publish the database or another bulk copy of TMDB data for download (DB-6, DB-7). | Done |
 | TMDB-5 | Feeds and open JSON carry no TMDB data. They contain titles and years from the source list, engagement dates, CineFeedarr's own foreign and independent labels, preset membership, and TMDB and IMDb ids. Ratings, vote counts, genres, overviews and poster URLs appear only on CineFeedarr's pages, with TMDB attribution. Filtering and ranking still use TMDB data internally. | Done |
 | TMDB-6 | Use shared source-aware matching orchestration. Exact trusted TMDB or IMDb ids may resolve directly; non-Letterboxd title searches use metadata-aware candidate scoring for title, original title, year, director, runtime and production country. | Done |
-| TMDB-7 | Keep ambiguous heuristic matches available for manual review and prevent them from creating catalog records until a source-scoped approval is recorded. | Done |
+| TMDB-7 | Automatically accept strong, uniquely separated heuristic matches; keep ambiguous matches available for manual review and prevent them from creating catalog records until a source-scoped approval is recorded. | Done |
 
 ### Build and scheduling
 
 | ID | Requirement | Status |
 | --- | --- | --- |
-| BLD-1 | Provide the commands `fetch-db`, `sync` (incremental by default; `--full` re-scans the list), `build`, `preview` and `deploy` under `python -m cinefeedarr`. They run on Windows, macOS and Linux. | Done |
+| BLD-1 | Provide the commands `fetch-db`, `sync` (incremental by default; `--full` re-scans every registered source page), `build`, `preview` and `deploy` under `python -m cinefeedarr`. They run on Windows, macOS and Linux. | Done |
 | BLD-2 | GitHub Actions workflows only call those commands: a daily incremental build and a weekly full re-scan, each followed by a deploy. | Done |
 | BLD-3 | Only one scheduled build runs at a time (a workflow concurrency group). | Done |
 | BLD-4 | When a source fails or answers with a bot challenge, the build fails loudly and the live site keeps its last good version. | Done |
 | BLD-5 | The build records each sync run (start, mode, counts, errors) in the database and shows recent runs on the About page and in `status.json`. | Done |
-| BLD-6 | `sync` supports explicit source selection (`--source`) and independent all-source execution (`--all-sources`) without changing the default legacy Letterboxd invocation. | Done |
+| BLD-6 | `sync` processes every registered source by default; `--source` limits a run to one source and `--all-sources` explicitly selects all registered sources. | Done |
 
 ### Local build and preview
 
@@ -183,7 +179,7 @@ Anyone can build and view the full site locally, with nothing installed beyond P
 | ID | Requirement | Status |
 | --- | --- | --- |
 | LOC-1 | `preview` serves `dist/` at `http://localhost:8000` and answers the Function's routes in-process with the same code, so custom feeds and the movie list work locally without Azure tools. | Done |
-| LOC-2 | With the build token in `.env`, a local build can start from the live database (`fetch-db`), so it takes minutes instead of the hour a full sync needs. Without it, `sync --full` builds the database from scratch. | Done |
+| LOC-2 | With the build token in `.env`, a local build can start from the live database (`fetch-db`), so it takes minutes instead of the hour a full sync needs. Without it, `sync --full` builds the database from scratch; the default sync processes every registered source, and IFFR browser verification requires a visible first run. | Done |
 | LOC-3 | The usage guide documents the local steps below, including where to put the TMDB key and how to build from scratch with `sync --full`. | Done |
 
 The local steps, as the [usage guide](usage.md#2-build-and-view-the-site-locally) documents them:

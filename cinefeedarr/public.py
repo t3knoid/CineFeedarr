@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from . import catalog
 from .config import Settings
 from .models import Movie
-from .presets import COLLECTIONS, list_presets, preset_collection
+from .presets import COLLECTION_FEEDS, COLLECTIONS, list_presets, preset_collection
 
 TMDB_NOTICE = (
     "This website uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB."
@@ -25,7 +25,7 @@ def attribution() -> dict[str, Any]:
         "tmdb": TMDB_NOTICE,
         "sources": [
             {"collection": cid, "source": c["source"], "url": c["source_url"]}
-            for cid, c in COLLECTIONS.items()
+            for cid, c in {**COLLECTIONS, **COLLECTION_FEEDS}.items()
         ],
         "data_policy": "Facts and ids only. Ratings, genres and other TMDB data appear only on cinefeedarr.app pages.",
     }

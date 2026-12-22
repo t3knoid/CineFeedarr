@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cinefeedarr.iffr_listing_providers import ListingError
+from cinefeedarr.iffr_listing_providers import BrowserProvider, ListingError
 from cinefeedarr.source_registry import selected_sources
 from cinefeedarr.sources.iffr import IFFRSource
 
@@ -22,14 +22,16 @@ def config(**changes):
     return SimpleNamespace(**(base | changes))
 
 
-def test_http_is_default_when_no_fixtures():
+def test_browser_is_default_when_no_fixtures():
     source = selected_sources(config(), ["iffr"])["iffr"]
+    assert isinstance(source.provider, BrowserProvider)
     assert source.provider.allow_live is True
 
 
-def test_http_registration_uses_same_adapter():
+def test_browser_registration_uses_same_adapter():
     source = selected_sources(config(), ["iffr"])["iffr"]
     assert isinstance(source, IFFRSource)
+    assert isinstance(source.provider, BrowserProvider)
     assert source.provider.allow_live is True
 
 

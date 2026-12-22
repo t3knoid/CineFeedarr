@@ -110,6 +110,22 @@ def test_existing_catalog_movie_is_reused_without_overwriting(factory):
     tmdb.movie.assert_not_called()
 
 
+def test_all_sources_use_the_shared_tmdb_enrichment_method(factory, monkeypatch):
+    from cinefeedarr import sync
+
+    calls = []
+    monkeypatch.setattr(
+        sync,
+        "apply_tmdb",
+        lambda session, movie, details, cache: calls.append((movie.tmdb_id, details.tmdb_id)),
+    )
+    tmdb = Mock()
+    tmdb.movie.return_value = details()
+    pipeline = SyncPipeline(factory, IFFR(), tmdb, SimpleNamespace())
+    assert pipeline.run("full").status == "ok"
+    assert calls == [(123456, 123456)]
+
+
 def test_enrichment_exception_does_not_commit_partial_movie(factory, monkeypatch):
     tmdb = Mock()
     tmdb.movie.return_value = details()

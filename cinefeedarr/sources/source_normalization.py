@@ -24,7 +24,10 @@ COMMON_FIELDS = (
     "festival_year",
     "festival_section",
     "premiere",
+    "synopsis",
 )
+TEXT_LIST_FIELDS = ("festival_sections", "source_collections")
+INT_LIST_FIELDS = ("festival_years",)
 
 
 def _optional_text(value: object, field: str) -> str | None:
@@ -41,6 +44,28 @@ def _optional_int(value: object, field: str, minimum: int, maximum: int) -> int 
     if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
         raise ValueError(f"{field} must be an integer between {minimum} and {maximum}, or None")
     return value
+
+
+def _text_list(value: object, field: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError(f"{field} must be a list of text values")
+    normalized = [_optional_text(item, field) for item in value]
+    return [item for item in normalized if item is not None]
+
+
+def _int_list(value: object, field: str, minimum: int, maximum: int) -> list[int]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be a list of integers")
+    result: list[int] = []
+    for item in value:
+        normalized = _optional_int(item, field, minimum, maximum)
+        if normalized is not None:
+            result.append(normalized)
+    return result
 
 
 def normalize_entry(entry: SourceEntry) -> SourceEntry:
@@ -72,4 +97,8 @@ def normalize_entry(entry: SourceEntry) -> SourceEntry:
             payload[field] = _optional_int(value, field, 1870, 2100)
         else:
             payload[field] = _optional_text(value, field)
+    for field in TEXT_LIST_FIELDS:
+        payload[field] = _text_list(payload.get(field), field)
+    for field in INT_LIST_FIELDS:
+        payload[field] = _int_list(payload.get(field), field, 1870, 2100)
     return replace(entry, source=source, external_id=external_id, title=title, payload=payload)

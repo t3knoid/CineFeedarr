@@ -15,6 +15,9 @@
   {% for p in presets %}
     <tr><td><code>{{ base_url }}/feeds/{{ p.slug }}.rss</code><br><code>{{ base_url }}/feeds/{{ p.slug }}.json</code></td><td>{{ p.name }}</td></tr>
   {% endfor %}
+  {% for collection in collection_feeds %}
+    <tr><td><code>{{ base_url }}/feeds/{{ collection.slug }}.rss</code><br><code>{{ base_url }}/feeds/{{ collection.slug }}.json</code></td><td>{{ collection.name }}</td></tr>
+  {% endfor %}
     <tr><td><code>{{ base_url }}/feeds/custom.rss?…</code><br><code>{{ base_url }}/feeds/custom.json?…</code></td><td>Any filter below, optionally on top of a list with <code>preset=&lt;slug&gt;</code>. Build one on the <a href="/explore/">Explore</a> page.</td></tr>
   </tbody>
 </table>

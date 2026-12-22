@@ -61,6 +61,69 @@ COLLECTIONS: dict[str, dict[str, str]] = {
     },
 }
 
+COLLECTION_FEEDS: dict[str, dict[str, str]] = {
+    "angelika": {
+        "name": "Angelika Film Center, NYC",
+        "description": "Films that played at the Angelika Film Center in NYC.",
+        "source": "Letterboxd list 'Angelika Film Center NY openings' by rundmc",
+        "source_url": "https://letterboxd.com/rundmc/list/angelika-film-center-ny-openings/",
+    },
+    "international-arthouse": {
+        "name": "International & Arthouse",
+        "description": "IFFR programme collections of independent, international and arthouse cinema.",
+        "source": "International Film Festival Rotterdam",
+        "source_url": "https://iffr.com/en/archive",
+    },
+    "iffr-2025-tiger-competition": {
+        "name": "IFFR 2025 Tiger Competition",
+        "description": "Innovative films from emerging international filmmakers.",
+        "source": "International Film Festival Rotterdam",
+        "source_url": "https://iffr.com/en/iffr/2025/tiger-competition",
+    },
+    "iffr-2025-big-screen-competition": {
+        "name": "IFFR 2025 Big Screen Competition",
+        "description": "International cinema bridging mainstream and arthouse filmmaking.",
+        "source": "International Film Festival Rotterdam",
+        "source_url": "https://iffr.com/en/iffr/2025/big-screen-competition",
+    },
+    "iffr-2025-bright-future": {
+        "name": "IFFR 2025 Bright Future",
+        "description": "Emerging filmmakers and new cinematic voices.",
+        "source": "International Film Festival Rotterdam",
+        "source_url": "https://iffr.com/en/iffr/2025/bright-future",
+    },
+    "iffr-2025-harbour": {
+        "name": "IFFR 2025 Harbour",
+        "description": "Contemporary independent and international cinema.",
+        "source": "International Film Festival Rotterdam",
+        "source_url": "https://iffr.com/en/iffr/2025/harbour",
+    },
+    "iffr-2025-cinema-regained": {
+        "name": "IFFR 2025 Cinema Regained",
+        "description": "Restored classics, film heritage, and cinema history.",
+        "source": "International Film Festival Rotterdam",
+        "source_url": "https://iffr.com/en/iffr/2025/cinema-regained",
+    },
+    "iffr-2025-limelight": {
+        "name": "IFFR 2025 Limelight",
+        "description": "Festival highlights and internationally recognized films.",
+        "source": "International Film Festival Rotterdam",
+        "source_url": "https://iffr.com/en/iffr/2025/limelight",
+    },
+    "iffr-2025-tiger-short-competition": {
+        "name": "IFFR 2025 Tiger Short Competition",
+        "description": "Experimental short and mid-length films.",
+        "source": "International Film Festival Rotterdam",
+        "source_url": "https://iffr.com/en/iffr/2025/tiger-short-competition",
+    },
+    "iffr-2025-short-mid-length": {
+        "name": "IFFR 2025 Short & Mid-length",
+        "description": "Short-form cinema and experimental works.",
+        "source": "International Film Festival Rotterdam",
+        "source_url": "https://iffr.com/en/iffr/2025/short-mid-length",
+    },
+}
+
 
 def preset_collection(slug: str) -> str | None:
     """Collection id from a preset slug's prefix (COL-4)."""

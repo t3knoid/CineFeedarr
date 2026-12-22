@@ -57,9 +57,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
     _setup()
     mode = "full" if args.full else ("refresh" if args.refresh else "incremental")
     factory = sessionmaker(bind=get_engine(), expire_on_commit=False)
-    # Legacy invocation remains untouched, including refresh semantics.
-    if not args.source and not args.all_sources:
-        pipeline = build_pipeline(factory, with_source=mode != "refresh")
+    # Refresh remains source-free; incremental/full syncs process every
+    # registered source by default.
+    if mode == "refresh" and not args.source and not args.all_sources:
+        pipeline = build_pipeline(factory, with_source=False)
         try:
             run = pipeline.run(mode)
         except SyncLocked:
@@ -71,7 +72,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
         return 0 if run.status == "ok" else 1
 
     from .source_registry import selected_sources
-    names = ["letterboxd", "iffr"] if args.all_sources else [args.source]
+
+    names = ["letterboxd", "iffr"] if args.all_sources or not args.source else [args.source]
     try:
         adapters = selected_sources(get_settings(), names)
     except ValueError as exc:
@@ -81,8 +83,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
     results = runner.run(mode)
     for result in results:
         run = result.run
-        counts = (f" added={run.added} updated={run.updated} failed={run.failed}"
-                  if run is not None else "")
+        counts = f" added={run.added} updated={run.updated} failed={run.failed}" if run is not None else ""
         print(f"sync {mode} [{result.source}]: {result.status}{counts}")
         if result.error:
             print(result.error, file=sys.stderr)
@@ -158,10 +159,12 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--full", action="store_true", help="re-scan every page of the source list")
     g.add_argument("--refresh", action="store_true", help="only refresh TMDB data and apply overrides")
     select = p.add_mutually_exclusive_group()
-    select.add_argument("--source", choices=("letterboxd", "iffr"),
-                        help="sync only this source; default remains legacy Letterboxd")
-    select.add_argument("--all-sources", action="store_true",
-                        help="explicitly sync Letterboxd and fixture-backed IFFR")
+    select.add_argument(
+        "--source",
+        choices=("letterboxd", "iffr"),
+        help="sync only this source; default syncs all registered sources",
+    )
+    select.add_argument("--all-sources", action="store_true", help="explicitly sync all registered sources")
     p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("build", help="render the site into dist/")

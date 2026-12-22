@@ -1,4 +1,5 @@
-"""
+Angelika: source page TMDB ID / IMDb / title search -> automatic catalog match
+IFFR: candidate discovery -> persisted review candidate -> manual approval required"""
 IFFR to TMDB Matching Proof of Concept
 ======================================
 

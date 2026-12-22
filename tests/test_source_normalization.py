@@ -74,3 +74,23 @@ def test_invalid_source_data_is_rejected(changes):
 def test_normalization_is_idempotent():
     entry = SourceEntry(source="iffr", external_id="film-1", title="Film", year=None, payload={})
     assert normalize_entry(normalize_entry(entry)) == normalize_entry(entry)
+
+
+def test_iffr_multi_collection_lists_are_normalized():
+    entry = SourceEntry(
+        source="iffr",
+        external_id="https://iffr.com/en/iffr/2025/films/example",
+        title="Example",
+        year=None,
+        payload={
+            "festival_years": [2025],
+            "festival_sections": ["tiger-competition", "harbour"],
+            "source_collections": ["Tiger Competition", "Harbour"],
+            "synopsis": "A synopsis.",
+        },
+    )
+    normalized = normalize_entry(entry)
+    assert normalized.payload["festival_years"] == [2025]
+    assert normalized.payload["festival_sections"] == ["tiger-competition", "harbour"]
+    assert normalized.payload["source_collections"] == ["Tiger Competition", "Harbour"]
+    assert normalized.payload["synopsis"] == "A synopsis."

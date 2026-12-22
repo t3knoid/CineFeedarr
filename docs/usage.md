@@ -46,7 +46,7 @@ TMDB's API is free for non-commercial use, with attribution. The site already sh
    - **API Key**: a short hex string, sent as the `api_key` query parameter.
    - **API Read Access Token**: a long token starting with `eyJ`, sent as an `Authorization: Bearer` header. TMDB recommends this one.
 
-   CineFeedarr detects which one you gave it from the `eyJ` prefix. Both give the same access.
+CineFeedarr detects which one you gave it from the `eyJ` prefix. Both give the same access.
 
 References: [TMDB getting started](https://developer.themoviedb.org/docs/getting-started), [authentication](https://developer.themoviedb.org/docs/authentication-application), [FAQ](https://developer.themoviedb.org/docs/faq).
 
@@ -80,6 +80,7 @@ You need Python 3.11 or newer and a TMDB key. Nothing else is required: `preview
 
    ```bash
    pip install -r requirements-dev.txt
+   python -m playwright install chromium
    ```
 
 3. Copy `.env.example` to `.env` and set `TMDB_API_KEY`.
@@ -90,18 +91,16 @@ You need Python 3.11 or newer and a TMDB key. Nothing else is required: `preview
    python -m cinefeedarr fetch-db
    ```
 
-   Otherwise skip this step: the next one then builds the database from scratch, which takes about an hour.
+Otherwise skip this step: the next one then builds the database from scratch. The IFFR browser provider requires a visible first run to complete Cloudflare verification.
 
 5. Update the database:
 
    ```bash
-   python -m cinefeedarr sync          # legacy Letterboxd-only sync
-   python -m cinefeedarr sync --full   # re-read every page of the Letterboxd list
+   python -m cinefeedarr sync          # sync every registered source
+   python -m cinefeedarr sync --full   # re-read every registered source page
    ```
 
-   From scratch, the default `sync` reads one Letterboxd page per film (about 2,000) at one request
-   per second and fetches each film from TMDB. After that it only reads pages for new films. The
-   default remains Letterboxd-only for backward compatibility.
+From scratch, the default `sync` processes every registered source. It reads the Letterboxd list and IFFR programme sections, normalizes their records, and matches each film to TMDB. Subsequent incremental runs only read source pages that can contain new records. The first IFFR run opens a visible browser so Cloudflare verification can complete; reuse the saved profile for later headless runs.
 
 6. Build the site into `dist/`:
 
@@ -115,7 +114,7 @@ You need Python 3.11 or newer and a TMDB key. Nothing else is required: `preview
    python -m cinefeedarr preview
    ```
 
-   Then open `http://localhost:8000`. Explore, custom feeds and `/api/v1/movies` work too. Press Ctrl+C to stop.
+Then open `http://localhost:8000`. Explore, custom feeds and `/api/v1/movies` work too. Press Ctrl+C to stop.
 
 Feed URLs and links in a local build start with `PUBLIC_BASE_URL` (`http://localhost:8000` by default), so Radarr on the same machine can use them while `preview` runs. To reach `preview` from other machines, run it with `--host 0.0.0.0` and build with `PUBLIC_BASE_URL` set to an address they can reach.
 
@@ -126,7 +125,7 @@ Every command is `python -m cinefeedarr <command>`. The build workflow only call
 | Command | What it does |
 | --- | --- |
 | `fetch-db` | Downloads the live database from `SITE_URL/api/internal/catalog-db` with `BUILD_TOKEN`, checks it's valid SQLite and passes an integrity check, then replaces the local database (keeping the old one as `.bak`). If the token is missing or the download fails, it says why, leaves the local database alone and exits successfully, so `sync` carries on. Add `--strict` to fail instead. |
-| `sync` | Incremental sync: source records, TMDB matching and enrichment, a refresh of the 300 stalest films, classification and overrides. With no source option it retains the legacy Letterboxd-only behavior. `--full` re-reads every source page; `--refresh` only refreshes TMDB data and applies overrides. `--source letterboxd` or `--source iffr` runs one explicitly selected source. `--all-sources` runs Letterboxd and IFFR independently. One source failing does not prevent the other source from completing, but the command exits with a failure if any source failed. |
+| `sync` | Incremental sync of every registered source: source records, TMDB matching and enrichment, a refresh of the 300 stalest films, classification and overrides. `--full` re-reads every source page; `--refresh` only refreshes TMDB data and applies overrides. `--source letterboxd` or `--source iffr` runs one explicitly selected source. `--all-sources` explicitly selects every registered source. One source failing does not prevent the other source from completing, but the command exits with a failure if any source failed. |
 | `build` | Renders the site into `dist/site/` and bundles the Function with a read-only copy of the database into `dist/api/`. It installs the Function's packages into `dist/api/python_packages/` with pip, which needs network access; `--no-packages` skips that for a quick local build to `preview`, but `deploy` refuses such a build. Refuses to build an empty catalog unless you add `--allow-empty`. A failed build leaves the previous `dist/` as it was. |
 | `preview` | Serves `dist/` at `http://localhost:8000` the way Static Web Apps does, including the Function's routes. `--port` and `--host` change the address. |
 | `deploy` | Uploads `dist/site` and `dist/api` to Azure Static Web Apps with the Static Web Apps CLI (run through `npx`, so it needs Node.js 18 or newer) and `SWA_DEPLOYMENT_TOKEN`. `--dry-run` prints the command instead. |
@@ -152,19 +151,29 @@ All configuration comes from environment variables. Locally, the commands also r
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TMDB_API_KEY` | empty | v3 API key or read access token. Without it, films are matched but not enriched, and only enriched films are listed. |
+| `TMDB_API_KEY` | empty | v3 API key or read access token. Without it, TMDB matching and enrichment are unavailable; Letterboxd exact IDs can link without details, but only enriched films are listed. |
 | `TMDB_REQUEST_DELAY` | `0.05` | Seconds between TMDB calls (20/s at most; TMDB's limit is around 40/s). |
 | `TMDB_REFRESH_BATCH` | `300` | Films whose TMDB data is refreshed per sync, oldest first. |
 | `LETTERBOXD_LIST_URL` | the rundmc Angelika list | Source list. Any public Letterboxd list in the same format works. |
 | `LETTERBOXD_REQUEST_DELAY` | `1.0` | Seconds between Letterboxd requests. |
-| `IFFR_FIXTURE_PATHS` | empty | Comma-separated saved IFFR HTML files. When set, IFFR uses those files instead of live retrieval. |
-| `IFFR_FESTIVAL_YEAR` | `2025` | IFFR festival year to parse. |
-| `IFFR_FESTIVAL_SECTION` | `tiger-competition` | IFFR section slug. |
+| `IFFR_PROVIDER` | `browser` | Live provider: `browser` uses a persistent Playwright profile; `http` uses the bounded HTTP provider for one edition/section. |
+| `IFFR_FIXTURE_PATHS` | empty | Comma-separated saved IFFR HTML files for one edition and section. |
+| `IFFR_FIXTURE_PATHS_JSON` | empty | JSON mapping section slugs to comma-separated saved HTML paths for multi-section fixtures. |
+| `IFFR_FESTIVAL_YEAR` | `2025` | Legacy single IFFR festival year. |
+| `IFFR_FESTIVAL_SECTION` | `tiger-competition` | Legacy single IFFR section slug. |
+| `IFFR_FESTIVAL_YEARS` | `2025` | Comma-separated IFFR festival editions. |
+| `IFFR_FESTIVAL_SECTIONS` | `tiger-competition,big-screen-competition,bright-future,harbour,cinema-regained,limelight` | Comma-separated IFFR programme sections. |
 | `IFFR_MIN_RUNTIME` | `70` | Minimum runtime for IFFR film cards. |
-| `IFFR_LISTING_URL` | IFFR 2025 Tiger Competition URL | Live IFFR listing root. Used only when `IFFR_FIXTURE_PATHS` is empty. |
-| `IFFR_REQUEST_DELAY_SECONDS` | `2.0` | Delay between live IFFR listing pages. |
-| `IFFR_TIMEOUT_SECONDS` | `20.0` | Timeout for each live IFFR request. |
-| `IFFR_MAX_PAGES` | `10` | Maximum live IFFR listing pages. |
+| `IFFR_BROWSER_PROFILE` | `.iffr-browser` | Persistent Playwright profile reused after Cloudflare verification. |
+| `IFFR_BROWSER_HEADLESS` | `false` | Run the browser headlessly. Use only after the profile has passed verification. |
+| `IFFR_BROWSER_TIMEOUT_SECONDS` | `30` | Timeout for each browser page navigation. |
+| `IFFR_BROWSER_CHALLENGE_WAIT_SECONDS` | `120` | Time to wait for Cloudflare verification. |
+| `IFFR_BROWSER_DELAY_SECONDS` | `1.5` | Delay between IFFR browser pages. |
+| `IFFR_BROWSER_MAX_PAGES` | `0` | Maximum pages per section; `0` follows pagination until 404. |
+| `IFFR_LISTING_URL` | IFFR 2025 Tiger Competition URL | HTTP-provider listing root. |
+| `IFFR_REQUEST_DELAY_SECONDS` | `2.0` | Delay between HTTP-provider listing pages. |
+| `IFFR_TIMEOUT_SECONDS` | `20.0` | Timeout for each HTTP-provider request. |
+| `IFFR_MAX_PAGES` | `10` | Maximum HTTP-provider listing pages. |
 | `SOURCE_COLLECTIONS_JSON` | `{}` | Optional JSON object mapping source names to collection slugs. Defaults map `letterboxd` to `angelika` and `iffr` to `international-arthouse`. |
 | `USER_AGENT` | `CineFeedarr/0.1 (...)` | Identifies the scraper. |
 
@@ -186,8 +195,7 @@ Indie list changes apply on the next sync. The thresholds, page sizes and base U
 
 ### Selecting sources
 
-The default `sync` remains Letterboxd-only. Use the explicit source options when you want the
-multi-source pipeline:
+The default `sync` processes every registered source. Use the explicit source options to limit a run:
 
 ```bash
 python -m cinefeedarr sync --source letterboxd
@@ -195,14 +203,9 @@ python -m cinefeedarr sync --source iffr
 python -m cinefeedarr sync --all-sources
 ```
 
-`--source` and `--all-sources` are mutually exclusive. `--all-sources` runs the registered
-Letterboxd and IFFR adapters independently. IFFR is opt-in: set valid saved HTML paths in
-`IFFR_FIXTURE_PATHS` to use fixtures, otherwise the selected IFFR source uses the bounded live
-provider. A source failure is reported separately and does not stop another source from completing.
+`--source` and `--all-sources` are mutually exclusive. `--all-sources` explicitly runs the registered Letterboxd and IFFR adapters independently. IFFR is configured through `IFFR_PROVIDER`, `IFFR_FESTIVAL_YEARS`, `IFFR_FESTIVAL_SECTIONS`, and its browser or fixture settings. A source failure is reported separately and does not stop another source from completing.
 
-IFFR source records are normalized before storage. Their canonical IFFR URL is the stable
-`external_id`; director, country, runtime, festival and premiere metadata are preserved. Heuristic
-TMDB candidates remain pending manual review and do not enter the catalog automatically.
+IFFR source records are normalized before storage. Their canonical IFFR URL is the stable `external_id`; director, country, runtime, synopsis, festival edition, programme section and premiere metadata are preserved. A film appearing in multiple IFFR sections is stored once and retains multiple collection memberships. Strong, uniquely separated TMDB candidates are matched automatically. Ambiguous candidates remain pending manual review and do not enter the catalog automatically.
 
 ## 5. Publish to Azure Static Web Apps
 
@@ -271,7 +274,7 @@ In the repository's **Settings → Secrets and variables → Actions**, add thes
 
 ### First deploy
 
-Run the **Build and deploy** workflow from the Actions tab and tick **Re-scan every page of the source list**. On the first run `fetch-db` finds no live database, so `sync` builds one from scratch (about an hour), then `build` and `deploy` publish the site. After that the workflow runs daily at 06:00 UTC and does a full re-scan on Sundays at 07:00 UTC.
+Run the **Build and deploy** workflow from the Actions tab and tick **Re-scan every page of the source list**. The unattended workflow explicitly syncs Letterboxd because IFFR's browser provider requires a persistent verified profile. On the first run `fetch-db` finds no live database, so `sync --source letterboxd` builds one from scratch, then `build` and `deploy` publish the site. After that the workflow runs daily at 06:00 UTC and does a full Letterboxd re-scan on Sundays at 07:00 UTC.
 
 ### Bind cinefeedarr.app
 
@@ -309,8 +312,14 @@ The build also writes collection-scoped feeds for `angelika` and `international-
 - `https://cinefeedarr.app/feeds/international-arthouse.json`
 - `https://cinefeedarr.app/feeds/international-arthouse.rss`
 
-These collection feeds are separate from the existing Angelika preset URLs. A collection may contain
-movies from multiple sources, and one verified movie may belong to more than one collection.
+These collection feeds are separate from the existing Angelika preset URLs. A collection may contain movies from multiple sources, and one verified movie may belong to more than one collection.
+
+IFFR programme collection feeds are also written from membership rows, for example:
+
+- `https://cinefeedarr.app/feeds/iffr-2025-tiger-competition.json`
+- `https://cinefeedarr.app/feeds/iffr-2025-tiger-competition.rss`
+- `https://cinefeedarr.app/feeds/iffr-2025-harbour.json`
+- `https://cinefeedarr.app/feeds/iffr-2025-harbour.rss`
 
 ## 7. Day-to-day maintenance
 
@@ -336,11 +345,8 @@ When a film is matched wrong, missing or shouldn't be listed, add an override to
 
 The workflow's logs show each command's output. The About page and `/data/v1/status.json` list the last 10 sync runs with their counts and errors. A failed sync or build stops the workflow before `deploy`, so the live site keeps its last good version. A multi-source `sync` reports each source separately: a failed source does not invalidate successful source updates.
 
-Letterboxd records that couldn't be matched stay in `source_records` with `status = 'unmatched'`
-and are retried; fix persistent ones with a `force_match` override. Non-Letterboxd heuristic
-candidates are stored in `match_candidates` and remain pending until a source-scoped manual
-approval links them to a verified TMDB id.
+Letterboxd records that couldn't be matched stay in `source_records` with `status = 'unmatched'` and are retried; fix persistent ones with a `force_match` override. Non-Letterboxd heuristic candidates are stored in `match_candidates`. Strong, unique candidates are matched automatically; ambiguous candidates remain pending until a source-scoped manual approval links them to a verified TMDB id.
 
 ### Recovering the database
 
-If the live database is ever lost or damaged, `fetch-db` reports it and leaves the runner without a database, so the next `sync` rebuilds it from scratch. Run the workflow with **Re-scan every page of the source list** to do that on purpose.
+If the live database is ever lost or damaged, `fetch-db` reports it and leaves the runner without a database, so the next `sync` rebuilds it from scratch. Run the workflow with **Re-scan every page of the source list** to rebuild the Letterboxd source on purpose.

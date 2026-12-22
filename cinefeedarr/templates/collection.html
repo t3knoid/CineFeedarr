@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% from "_macros.html" import feed_box, radarr_steps, movie_card %}
+{% block title %}{{ collection.name }} · CineFeedarr{% endblock %}
+{% block content %}
+<h1>{{ collection.name }}</h1>
+<p class="muted">{{ collection.description }} · {{ "{:,}".format(movies|length) }} films</p>
+<p><a class="muted" href="{{ collection.source_url }}">IFFR source</a></p>
+{{ feed_box(feeds) }}
+{{ radarr_steps() }}
+<div class="grid">
+  {% for m in movies %}{{ movie_card(m) }}{% endfor %}
+</div>
+{% endblock %}

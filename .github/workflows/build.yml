@@ -49,9 +49,9 @@ jobs:
       - name: Sync
         run: |
           if [ "${{ github.event.schedule }}" = "0 7 * * 0" ] || [ "${{ inputs.full }}" = "true" ]; then
-            python -m cinefeedarr sync --full
+            python -m cinefeedarr sync --source letterboxd --full
           else
-            python -m cinefeedarr sync
+            python -m cinefeedarr sync --source letterboxd
           fi
 
       # A failed step stops the job here, so the live site keeps its last good version (BLD-4).

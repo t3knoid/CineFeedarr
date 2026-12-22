@@ -14,9 +14,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from cinefeedarr import db
 from cinefeedarr.build import BuildError, build, check_sqlite, function_packages_command
+from cinefeedarr.collection_membership import CollectionMembership
 from cinefeedarr.handler import Runtime
 from cinefeedarr.models import Movie, utcnow
 from cinefeedarr.preview import make_server
@@ -28,6 +30,24 @@ TMDB_ONLY = ("poster", "TMDB-OVERVIEW-TEXT", "tmdb_rating", "rating", "votes", "
 
 @pytest.fixture
 def built(catalog, settings_env) -> Path:
+    movie = catalog.scalar(select(Movie).where(Movie.tmdb_id == 2))
+    catalog.add_all(
+        [
+            CollectionMembership(
+                collection="international-arthouse",
+                source="iffr",
+                external_id="iffr-shared",
+                movie_id=movie.id,
+            ),
+            CollectionMembership(
+                collection="iffr-2025-tiger-competition",
+                source="iffr",
+                external_id="iffr-shared",
+                movie_id=movie.id,
+            ),
+        ]
+    )
+    catalog.commit()
     report = build(catalog, settings_env, install_packages=False)  # no network in tests
     assert report.movies == 10  # 11 films, one excluded
     return report.out_dir
@@ -60,6 +80,8 @@ def test_build_writes_site_and_function(built):
         "404.html",
         "movies/1/index.html",
         "static/style.css",
+        "feeds/international-arthouse.json",
+        "feeds/iffr-2025-tiger-competition.rss",
         "data/v1/movies.json",
         "data/v1/presets.json",
         "data/v1/genres.json",
@@ -75,8 +97,16 @@ def test_build_writes_site_and_function(built):
     assert not (site / "movies/9").exists()  # excluded film
     # The database ships with the Function only (DB-6, TMDB-4).
     assert not list(site.rglob("*.db")) and not list(site.rglob("*.gz"))
-    for rel in ["catalog.db", "catalog.db.gz", "settings.json", "host.json", "requirements.txt",
-                "catalog_api/function.json", "catalog_api/__init__.py", "cinefeedarr/handler.py"]:
+    for rel in [
+        "catalog.db",
+        "catalog.db.gz",
+        "settings.json",
+        "host.json",
+        "requirements.txt",
+        "catalog_api/function.json",
+        "catalog_api/__init__.py",
+        "cinefeedarr/handler.py",
+    ]:
         assert (api / rel).is_file(), rel
     assert not (api / "cinefeedarr/static").exists()
     check_sqlite(api / "catalog.db")
@@ -100,16 +130,31 @@ def test_pages_show_branding_and_tmdb_notice(built):
     home = (site / "index.html").read_text(encoding="utf-8")
     assert "Discover Great Films. Build a Better Radarr Library." in home
     assert "/presets/angelika-top-100/" in home
+    assert "International &amp; Arthouse" in home
+    assert "IFFR 2025 Tiger Competition" in home
+    assert "curated from the Letterboxd list" in home
+    assert "Curated IFFR programme collections" in home
+    assert "Innovative films from emerging international filmmakers." in home
+    assert 'href="/presets/iffr-2025-tiger-competition/"' in home
+    collection_page = (site / "presets/iffr-2025-tiger-competition/index.html").read_text(encoding="utf-8")
+    assert "Pulp Fiction" in collection_page
+    assert 'src="https://image.tmdb.org/t/p/w342/poster2.jpg"' in collection_page
     assert 'download="cinefeedarr-angelika-top-100-' in home
     assert '<img src="/static/tmdb-logo.svg" alt="TMDB"' in home
     assert (site / "static/tmdb-logo.svg").is_file()
     for page in site.rglob("*.html"):
         text = page.read_text(encoding="utf-8")
-        assert "This website uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB." in text, page
+        assert (
+            "This website uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB."
+            in text
+        ), page
     explore = (site / "explore/index.html").read_text(encoding="utf-8")
     assert 'hx-get="/api/explore"' in explore and "htmx.min.js" in explore
     # TMDB data is fine on our own pages.
     assert "TMDB-OVERVIEW-TEXT" in (site / "movies/1/index.html").read_text(encoding="utf-8")
+    data = (site / "data/index.html").read_text(encoding="utf-8")
+    assert "/feeds/international-arthouse.rss" in data
+    assert "/feeds/iffr-2025-tiger-competition.json" in data
 
 
 def test_static_feeds_follow_tmdb5(built):
@@ -252,15 +297,30 @@ def test_custom_feeds(runtime):
     body = resp.body.decode()
     assert "Pulp Fiction [LB] (1994)" in body and "Before Sunrise" not in body
     assert_no_tmdb_data(body.split("<item>", 1)[1])
-    resp = get(runtime, "/api/feeds/custom.json", [("preset", "angelika-top-100"), ("genres", "romance"), ("download", "1")])
+    resp = get(
+        runtime,
+        "/api/feeds/custom.json",
+        [("preset", "angelika-top-100"), ("genres", "romance"), ("download", "1")],
+    )
     items = json.loads(resp.body)
     assert {i["title"] for i in items} == {"Before Sunrise [LB]", "Amélie [LB]"}
     assert resp.headers["Content-Disposition"].startswith('attachment; filename="cinefeedarr-custom-')
 
 
 def test_explore_fragment(runtime):
-    resp = get(runtime, "/api/explore", [("genres", "Comedy"), ("genres", "Romance"), ("genre_mode", "all"),
-                                         ("acclaimed", "false"), ("acclaimed", "true"), ("q", ""), ("page", "1")])
+    resp = get(
+        runtime,
+        "/api/explore",
+        [
+            ("genres", "Comedy"),
+            ("genres", "Romance"),
+            ("genre_mode", "all"),
+            ("acclaimed", "false"),
+            ("acclaimed", "true"),
+            ("q", ""),
+            ("page", "1"),
+        ],
+    )
     assert resp.status == 200 and resp.headers["Content-Type"].startswith("text/html")
     html = resp.body.decode()
     assert "Amélie" in html and "Parasite" not in html
@@ -302,7 +362,9 @@ def test_preview_serves_site_and_function(built):
         with urllib.request.urlopen(base + "/feeds/angelika-top-100.rss") as r:
             assert r.headers["Content-Type"].startswith("application/rss+xml")
             assert r.headers["Cache-Control"] == "public, max-age=3600"
-        with urllib.request.urlopen(base + "/feeds/custom.json?genres=romance") as r:  # rewritten to the Function
+        with urllib.request.urlopen(
+            base + "/feeds/custom.json?genres=romance"
+        ) as r:  # rewritten to the Function
             assert {i["title"] for i in json.loads(r.read())} == {"Before Sunrise [LB]", "Amélie [LB]"}
         with urllib.request.urlopen(base + "/api/v1/movies?limit=2") as r:
             assert len(json.loads(r.read())["movies"]) == 2
@@ -345,8 +407,11 @@ def test_fetch_db_replaces_local_database(built, settings_env, tmp_path, monkeyp
 
 @pytest.mark.parametrize(
     "response",
-    [httpx.Response(404, json={}), httpx.Response(200, content=b"not gzip"),
-     httpx.Response(200, content=gzip.compress(b"not a database at all, just text"))],
+    [
+        httpx.Response(404, json={}),
+        httpx.Response(200, content=b"not gzip"),
+        httpx.Response(200, content=gzip.compress(b"not a database at all, just text")),
+    ],
 )
 def test_fetch_db_failures_keep_local_database(settings_env, tmp_path, monkeypatch, response):
     target = tmp_path / "keep.db"
@@ -388,7 +453,9 @@ def test_stale_tmdb_data_is_cleared(catalog, settings_env):
     m = catalog.get(Movie, 1)
     m.enriched_at = utcnow() - timedelta(days=200)
     catalog.commit()
-    pipeline = SyncPipeline(sessionmaker(bind=db.get_engine(), expire_on_commit=False), None, None, settings_env)
+    pipeline = SyncPipeline(
+        sessionmaker(bind=db.get_engine(), expire_on_commit=False), None, None, settings_env
+    )
     run = pipeline.run("refresh")
     assert run.status == "ok"
     catalog.expire_all()

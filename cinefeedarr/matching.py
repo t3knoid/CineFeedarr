@@ -29,6 +29,10 @@ class MatchCandidate:
     reasons: tuple[str, ...]
 
 
+CONFIDENT_SCORE = 9.0
+CONFIDENT_MARGIN = 1.5
+
+
 def _normalized(value: str | None) -> str:
     return " ".join((value or "").casefold().split())
 
@@ -59,11 +63,16 @@ def score_candidate(entry: SourceEntry, details: TMDBMovie) -> MatchCandidate:
             reasons.append("title_similarity")
 
     candidate_year = details.year
-    if entry.year is not None and candidate_year is not None:
-        if entry.year == candidate_year:
+    source_year = entry.year
+    if source_year is None:
+        festival_year = entry.payload.get("festival_year")
+        if isinstance(festival_year, int):
+            source_year = festival_year
+    if source_year is not None and candidate_year is not None:
+        if source_year == candidate_year:
             score += 2.0
             reasons.append("year")
-        elif abs(entry.year - candidate_year) <= 1:
+        elif abs(source_year - candidate_year) <= 1:
             score += 1.0
             reasons.append("year_proximity")
 
@@ -110,6 +119,17 @@ class TMDBMatchingService:
         ids = self.client.search_candidates(entry.title, entry.year, limit=limit)
         candidates = [score_candidate(entry, self.client.movie(tmdb_id)) for tmdb_id in ids]
         return sorted(candidates, key=lambda item: (-item.score, item.tmdb_id))
+
+    def confident_candidate(
+        self,
+        candidates: list[MatchCandidate],
+    ) -> MatchCandidate | None:
+        """Return only a strong, uniquely separated candidate."""
+        if not candidates or candidates[0].score < CONFIDENT_SCORE:
+            return None
+        if len(candidates) > 1 and candidates[0].score - candidates[1].score < CONFIDENT_MARGIN:
+            return None
+        return candidates[0]
 
 
 def persist_candidates(

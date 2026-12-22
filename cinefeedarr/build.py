@@ -27,12 +27,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import catalog
+from .collection_feeds import movies_for_collection
 from .config import Settings
 from .feeds import render_rss, render_stevenlu_json
 from .filters import SORT_FIELDS
 from .handler import DB_FILE, DB_GZIP_FILE, SETTINGS_FILE
 from .models import Genre, Movie
-from .presets import COLLECTIONS, list_presets
+from .presets import COLLECTION_FEEDS, COLLECTIONS, list_presets
 from .public import attribution, preset_info, public_movie
 from .render import PACKAGE_DIR, STATIC_DIR, feed_urls, make_env
 
@@ -240,7 +241,37 @@ def render_site(
         }
         for p in presets
     ]
-    page("index.html", "index.html", cards=cards, status=status)
+    collection_feed_cards = []
+    for slug, data in COLLECTION_FEEDS.items():
+        if slug == "angelika":
+            continue
+        movies = movies_for_collection(session, slug)
+        collection_feed_cards.append(
+            {
+                "slug": slug,
+                "name": data["name"],
+                "description": data["description"],
+                "source_url": data["source_url"],
+                "total": len(movies),
+                "sample": movies[:SAMPLE_SIZE],
+                "page_url": f"/presets/{slug}/",
+                "feeds": feed_urls(base, slug, build_date=build_date),
+            }
+        )
+        page(
+            "collection.html",
+            f"presets/{slug}/index.html",
+            collection={**data, "slug": slug},
+            movies=movies,
+            feeds=feed_urls(base, slug, build_date=build_date),
+        )
+    page(
+        "index.html",
+        "index.html",
+        cards=cards,
+        collection_feeds=collection_feed_cards,
+        status=status,
+    )
 
     # Presets, their feeds and their JSON
     preset_infos = []
@@ -323,7 +354,12 @@ def render_site(
         sort_fields=SORT_FIELDS,
         query={},
     )
-    page("data.html", "data/index.html", presets=presets)
+    page(
+        "data.html",
+        "data/index.html",
+        presets=presets,
+        collection_feeds=collection_feed_cards,
+    )
     page("about.html", "about/index.html", status=status)
     page("404.html", "404.html")
 
@@ -367,10 +403,13 @@ def build(
 # Issue #23: extend successful builds with collection-scoped Radarr feeds.
 _original_build = build
 
+
 def _build_with_collection_feeds(session, settings, *args, **kwargs):
     report = _original_build(session, settings, *args, **kwargs)
     from .static_collection_feeds import write_collection_feeds
-    write_collection_feeds(session, report.out_dir, settings.public_base_url)
+
+    write_collection_feeds(session, report.out_dir / "site", settings.public_base_url)
     return report
+
 
 build = _build_with_collection_feeds

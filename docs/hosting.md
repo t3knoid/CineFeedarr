@@ -15,7 +15,8 @@ flowchart LR
     subgraph runner["GitHub Actions runner (or your machine)"]
         fetch["fetch-db"] --> sync["sync"] --> build["build"] --> deploy["deploy"]
     end
-    sync -->|scrape| lb["letterboxd.com"]
+    sync -->|source adapter| lb["letterboxd.com"]
+    sync -->|browser / HTTP / fixture| iffr["iffr.com"]
     sync -->|API| tmdb["api.themoviedb.org"]
     deploy -->|"dist/site + dist/api"| swa
     subgraph swa["Azure Static Web Apps (Free)"]
@@ -34,12 +35,12 @@ Nothing runs between builds except the Function, which answers requests from the
 
 | Area | Requirement |
 | --- | --- |
-| Build runner | Python 3.11 or newer, with outbound HTTPS to `letterboxd.com`, `api.themoviedb.org` and the live site. A first build from scratch takes about an hour; later ones a few minutes. `deploy` also needs Node.js 18 or newer for the Static Web Apps CLI. |
+| Build runner | Python 3.11 or newer, with outbound HTTPS to `letterboxd.com`, `api.themoviedb.org` and the live site. IFFR browser syncs also need `iffr.com`, Playwright Chromium and a persistent verified profile. A first build from scratch takes about an hour; later ones a few minutes. `deploy` also needs Node.js 18 or newer for the Static Web Apps CLI. |
 | Static hosting | Serves `dist/site/` over HTTPS with the behaviour in `staticwebapp.config.json`: `/feeds/custom.rss` and `/feeds/custom.json` rewritten to the Function, `application/rss+xml` for `.rss`, an hour of `Cache-Control` and open CORS on `/feeds/*` and `/data/v1/*`, `/404.html` for missing pages, and a redirect from `/movies/680` to `/movies/680/`. |
 | Function | Runs `dist/api/` on Python 3.11 for every `/api/*` route. See [The Function](#the-function). |
 | Storage | None between builds. The database ships inside each deploy, read-only. |
 | Secrets | `TMDB_API_KEY` and `BUILD_TOKEN` for the build; `BUILD_TOKEN` also as a setting on the Function; a deployment credential for the host. |
-| Scheduling | Something that runs the five commands daily, and with `sync --full` weekly. [build.yml](../.github/workflows/build.yml) does this in GitHub Actions, one run at a time. |
+| Scheduling | Something that runs the five commands daily, and with `sync --source letterboxd --full` weekly. [build.yml](../.github/workflows/build.yml) does this in GitHub Actions, one run at a time. IFFR browser sync remains a local, verified-profile operation. |
 | Outbound from browsers | Posters load from `image.tmdb.org`, so they don't count against the site's bandwidth. |
 
 ## The Function

@@ -146,7 +146,6 @@ class SyncPipeline:
         self.tmdb = tmdb
         self.settings = settings or get_settings()
         self.genre_cache: dict[int, Genre] = {}
-        self.approved_matches: dict[str, int] = {}
 
     # -- public
 
@@ -166,11 +165,15 @@ class SyncPipeline:
                     self._match(session, run)
                     # Reconcile only this source after matching; never touch other collections.
                     if self.source is not None:
-                        from .collection_membership import reconcile_memberships
+                        from .collection_membership import reconcile_source_memberships
                         from .source_collections import collection_for_source
 
                         collection = collection_for_source(self.source.name)
-                        reconcile_memberships(session, source=self.source.name, collection=collection)
+                        reconcile_source_memberships(
+                            session,
+                            source=self.source.name,
+                            collection=collection,
+                        )
                         session.commit()
                 self._remove_orphans(session)
                 self._refresh(session, run)
@@ -435,8 +438,12 @@ class SyncPipeline:
                 return Resolution(tmdb_id, "imdb", hint.rating)
 
         if self.tmdb is not None:
-            candidates = TMDBMatchingService(self.tmdb).discover(entry)
+            service = TMDBMatchingService(self.tmdb)
+            candidates = service.discover(entry)
             persist_candidates(session, entry, candidates)
+            confident = service.confident_candidate(candidates)
+            if confident is not None:
+                return Resolution(confident.tmdb_id, "search", hint.rating)
         rec.movie_id = None
         rec.status = "unmatched"
         rec.error = "pending manual TMDB approval"

@@ -96,13 +96,25 @@ class Settings(BaseSettings):
 
     # IFFR is explicitly opt-in; no default fixture paths or live retrieval.
     iffr_fixture_paths: str = ""  # comma-separated saved HTML paths
+    iffr_fixture_paths_json: str = ""  # JSON: section slug -> comma-separated saved paths
     iffr_festival_year: int = 2025
     iffr_festival_section: str = "tiger-competition"
+    iffr_festival_years: str = "2025"
+    iffr_festival_sections: str = (
+        "tiger-competition,big-screen-competition,bright-future,harbour,cinema-regained,limelight"
+    )
     iffr_min_runtime: int = 70
+    iffr_provider: Literal["browser", "http"] = "browser"
     iffr_listing_url: str = "https://iffr.com/en/iffr/2025/tiger-competition"
     iffr_request_delay_seconds: float = 2.0
     iffr_timeout_seconds: float = 20.0
     iffr_max_pages: int = 10
+    iffr_browser_profile: str = ".iffr-browser"
+    iffr_browser_headless: bool = False
+    iffr_browser_timeout_seconds: float = 30.0
+    iffr_browser_challenge_wait_seconds: float = 120.0
+    iffr_browser_delay_seconds: float = 1.5
+    iffr_browser_max_pages: int = 0
     # Letterboxd source
     letterboxd_list_url: str = "https://letterboxd.com/rundmc/list/angelika-film-center-ny-openings/"
     letterboxd_request_delay: float = 1.0

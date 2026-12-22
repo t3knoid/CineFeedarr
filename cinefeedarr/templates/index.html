@@ -9,9 +9,30 @@
 
 <section class="collection">
   <h2>Angelika Film Center, NYC</h2>
-  <p class="muted">{{ "{:,}".format(status.movies_listed) }} films that played the Angelika at 18 W Houston St since 1989,
-    rated with TMDB data. Each list is a feed Radarr can import by URL, and a file you can download.</p>
+  <p class="muted">{{ "{:,}".format(status.movies_listed) }} films from the Angelika's history at
+    18 W Houston St, curated from the Letterboxd list and enriched with TMDB data.</p>
 </section>
+
+{% if collection_feeds %}
+<section class="collection">
+  <h2>International & Arthouse</h2>
+  <p class="muted">Curated IFFR programme collections of international, independent and arthouse films,
+    matched to TMDB for Radarr.</p>
+  {% for collection in collection_feeds %}
+  <section class="preset">
+    <div class="preset-head">
+      <h3><a href="{{ collection.page_url }}">{{ collection.name }}</a></h3>
+      <span class="count">{{ "{:,}".format(collection.total) }} films</span>
+    </div>
+    <p class="muted">{{ collection.description }}</p>
+    <div class="strip">
+      {% for m in collection.sample %}{{ movie_card(m) }}{% endfor %}
+    </div>
+    {{ feed_box(collection.feeds) }}
+  </section>
+  {% endfor %}
+</section>
+{% endif %}
 
 {% if not cards or status.movies_listed == 0 %}
 <p class="notice">The catalog is empty. Run <code>python -m cinefeedarr sync</code>, then build again.</p>

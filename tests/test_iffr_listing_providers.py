@@ -1,7 +1,14 @@
 import httpx
 import pytest
 
-from cinefeedarr.iffr_listing_providers import FixtureProvider, HTTPProvider, ListingError
+from cinefeedarr.iffr_listing_providers import (
+    BrowserProvider,
+    FixtureProvider,
+    HTTPProvider,
+    ListingError,
+    ListingPage,
+    _check_page,
+)
 
 
 def html(next_link=""):
@@ -58,6 +65,68 @@ def test_live_provider_records_configured_user_agent():
     assert provider.user_agent == "CineFeedarr test"
 
 
+def test_browser_provider_loads_pagination_without_network(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from cinefeedarr import iffr_listing_providers
+
+    urls = []
+
+    class Page:
+        def goto(self, url, **kwargs):
+            urls.append(url)
+            return SimpleNamespace(status=200)
+
+        def content(self):
+            if urls[-1].endswith("/page/2"):
+                return html()
+            return html("/en/iffr/2025/tiger-competition/page/2")
+
+        def wait_for_timeout(self, milliseconds):
+            return None
+
+        def wait_for_selector(self, selector, timeout):
+            return None
+
+    class Context:
+        def __init__(self):
+            self.pages = [Page()]
+
+        def add_init_script(self, script):
+            return None
+
+        def close(self):
+            return None
+
+    class Chromium:
+        def launch_persistent_context(self, **kwargs):
+            return Context()
+
+    class Playwright:
+        chromium = Chromium()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    monkeypatch.setattr(iffr_listing_providers, "sync_playwright", lambda: Playwright())
+    pages = BrowserProvider(
+        profile=tmp_path,
+        allow_live=True,
+        headless=True,
+        delay=0,
+        max_pages=2,
+    ).load(year=2025, section="tiger-competition")
+
+    assert len(pages) == 2
+    assert urls == [
+        "https://iffr.com/en/iffr/2025/tiger-competition",
+        "https://iffr.com/en/iffr/2025/tiger-competition/page/2",
+    ]
+
+
 @pytest.mark.parametrize("status", [403, 404, 429, 500])
 def test_http_errors_fail_closed(status):
     with (
@@ -97,3 +166,23 @@ def test_empty_listing_fails_closed():
         HTTPProvider("https://iffr.com/en/iffr/2025/tiger-competition", allow_live=True, client=client).load(
             year=2025, section="tiger-competition"
         )
+
+
+def test_runtime_filtered_final_page_is_valid():
+    page = ListingPage(
+        "https://iffr.com/en/iffr/2025/cinema-regained/page/5",
+        (
+            '<ul data-component="list-films"><li data-component="teaser-film">'
+            '<h3><a href="/en/iffr/2025/films/short">Short</a></h3>'
+            '<p class="text-md font-bold">Director | 65\' | Serbia</p>'
+            "</li></ul>"
+        ),
+    )
+    report = _check_page(
+        page,
+        year=2025,
+        section="cinema-regained",
+        min_runtime=70,
+    )
+    assert report["cards"] == 1
+    assert report["filtered"] == 1

@@ -13,8 +13,10 @@ from typing import Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
 
-from cinefeedarr.research.iffr.iffr_poc import parse_listing
+from cinefeedarr.research.iffr.iffr_poc import SECTIONS, parse_listing
 from cinefeedarr.sources.http import PoliteClient
 
 
@@ -36,7 +38,7 @@ def _check_page(page: ListingPage, *, year: int, section: str, min_runtime: int)
     films, report = parse_listing(page.html, year=year, section_slug=section, min_runtime=min_runtime)
     if report["skipped"]:
         raise ListingError(f"Unparseable film cards at {page.url}: {report['skipped']}")
-    if report["cards"] == 0 or not films:
+    if report["cards"] == 0 or (not films and report["filtered"] == 0):
         raise ListingError(f"Empty or unrecognized listing at {page.url}")
     return report
 
@@ -148,3 +150,91 @@ class HTTPProvider:
         finally:
             if own:
                 polite.close()
+
+
+class BrowserProvider:
+    """Persistent Playwright browser for IFFR's Cloudflare-protected archives."""
+
+    def __init__(
+        self,
+        *,
+        profile: Path,
+        allow_live: bool = False,
+        headless: bool = False,
+        timeout: float = 30.0,
+        challenge_wait: float = 120.0,
+        delay: float = 1.5,
+        max_pages: int = 0,
+    ):
+        if timeout <= 0 or challenge_wait <= 0 or delay < 0 or max_pages < 0:
+            raise ValueError("Invalid IFFR browser limits")
+        self.profile = Path(profile)
+        self.allow_live = allow_live
+        self.headless = headless
+        self.timeout = timeout
+        self.challenge_wait = challenge_wait
+        self.delay = delay
+        self.max_pages = max_pages
+
+    def load(self, *, year: int, section: str, min_runtime: int = 70) -> list[ListingPage]:
+        if not self.allow_live:
+            raise ListingError("Live IFFR retrieval disabled; confirm permission before enabling")
+        if section not in SECTIONS:
+            raise ListingError(f"Unsupported IFFR section: {section}")
+
+        self.profile.mkdir(parents=True, exist_ok=True)
+        root = f"https://iffr.com/en/iffr/{year}/{section}"
+        pages: list[ListingPage] = []
+        with sync_playwright() as playwright:
+            context = playwright.chromium.launch_persistent_context(
+                user_data_dir=str(self.profile),
+                headless=self.headless,
+                locale="en-US",
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+            context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+            page = context.pages[0] if context.pages else context.new_page()
+            try:
+                page_number = 1
+                while self.max_pages == 0 or page_number <= self.max_pages:
+                    url = root if page_number == 1 else f"{root}/page/{page_number}"
+                    response = page.goto(
+                        url,
+                        wait_until="domcontentloaded",
+                        timeout=int(self.timeout * 1000),
+                    )
+                    status = response.status if response else None
+                    if status in (403, 503):
+                        page.wait_for_timeout(4000)
+                        try:
+                            page.wait_for_selector(
+                                "main h3",
+                                timeout=int(self.challenge_wait * 1000),
+                            )
+                        except PlaywrightTimeoutError as exc:
+                            raise ListingError(
+                                f"IFFR Cloudflare verification did not complete at {url}"
+                            ) from exc
+                        status = 200
+                    if status == 404:
+                        break
+                    if status != 200:
+                        raise ListingError(f"IFFR returned HTTP {status} for {url}")
+
+                    listing = ListingPage(url, page.content())
+                    report = _check_page(
+                        listing,
+                        year=year,
+                        section=section,
+                        min_runtime=min_runtime,
+                    )
+                    pages.append(listing)
+                    next_url = report.get("next_page")
+                    if not next_url:
+                        break
+                    page_number += 1
+                    if self.delay:
+                        page.wait_for_timeout(int(self.delay * 1000))
+            finally:
+                context.close()
+        return pages
