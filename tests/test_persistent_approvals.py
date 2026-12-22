@@ -2,8 +2,10 @@
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+
 from cinefeedarr.db import Base
 from cinefeedarr.match_approvals import MatchApproval, approve, revoke
+
 
 @pytest.fixture
 def factory(tmp_path):
@@ -40,6 +42,5 @@ def test_revocation_persists(factory):
         assert s.scalar(select(MatchApproval)) is None
 
 def test_invalid_approval_rejected(factory):
-    with factory() as s:
-        with pytest.raises(ValueError):
-            approve(s,source='iffr',external_id='film-1',tmdb_id=0,approved_by='reviewer')
+    with factory() as s, pytest.raises(ValueError):
+        approve(s,source='iffr',external_id='film-1',tmdb_id=0,approved_by='reviewer')

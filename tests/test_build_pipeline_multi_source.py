@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 import pytest
+
 from cinefeedarr.multi_source import MultiSourceRunner
 from cinefeedarr.sync import SyncPipeline, build_pipeline
 

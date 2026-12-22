@@ -3,9 +3,12 @@
 Usage: python -m cinefeedarr.backfill_memberships [--dry-run]
 Requires the 0003_collection_memberships migration to be applied first.
 """
+
 from __future__ import annotations
+
 import argparse
 from dataclasses import dataclass
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -24,22 +27,26 @@ class BackfillReport:
 
 def backfill_angelika(session: Session, *, dry_run: bool = True) -> BackfillReport:
     """Reconcile from local Letterboxd source records, with no network calls."""
+
     def snapshot():
-        rows = session.scalars(select(CollectionMembership).where(
-            CollectionMembership.collection == 'angelika',
-            CollectionMembership.source == 'letterboxd',
-        )).all()
+        rows = session.scalars(
+            select(CollectionMembership).where(
+                CollectionMembership.collection == "angelika",
+                CollectionMembership.source == "letterboxd",
+            )
+        ).all()
         return {r.external_id: r.movie_id for r in rows}
 
     # Isolate changes from the caller's unrelated pending work.
     if session.new or session.dirty or session.deleted:
-        raise ValueError('Backfill requires a clean session')
+        raise ValueError("Backfill requires a clean session")
     before = snapshot()
     try:
-        reconcile_memberships(session, source='letterboxd', collection='angelika')
+        reconcile_memberships(session, source="letterboxd", collection="angelika")
         after = snapshot()
         report = BackfillReport(
-            before=len(before), after=len(after),
+            before=len(before),
+            after=len(after),
             added=len(after.keys() - before.keys()),
             removed=len(before.keys() - after.keys()),
             updated=sum(before[key] != after[key] for key in before.keys() & after.keys()),
@@ -56,19 +63,25 @@ def backfill_angelika(session: Session, *, dry_run: bool = True) -> BackfillRepo
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='Backfill Angelika memberships from local SQLite source records')
-    parser.add_argument('--apply', action='store_true', help='Commit changes (default is dry-run)')
+    parser = argparse.ArgumentParser(
+        description="Backfill Angelika memberships from local SQLite source records"
+    )
+    parser.add_argument("--apply", action="store_true", help="Commit changes (default is dry-run)")
     args = parser.parse_args(argv)
-    from .db import get_engine
     from sqlalchemy.orm import sessionmaker
+
+    from .db import get_engine
+
     factory = sessionmaker(bind=get_engine(), expire_on_commit=False)
     with factory() as session:
         report = backfill_angelika(session, dry_run=not args.apply)
-    print(f"Angelika backfill: before={report.before} after={report.after} "
-          f"added={report.added} removed={report.removed} updated={report.updated} "
-          f"mode={'dry-run' if report.dry_run else 'applied'}")
+    print(
+        f"Angelika backfill: before={report.before} after={report.after} "
+        f"added={report.added} removed={report.removed} updated={report.updated} "
+        f"mode={'dry-run' if report.dry_run else 'applied'}"
+    )
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     raise SystemExit(main())

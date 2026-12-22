@@ -1,5 +1,4 @@
 """SQLite regression tests for TMDB genre enrichment edge cases (Issue #23)."""
-from dataclasses import replace
 from datetime import date
 
 import pytest

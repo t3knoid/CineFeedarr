@@ -5,9 +5,11 @@ TMDB 404 handling is not covered until approved-ID API validation is added.
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+
 from cinefeedarr.db import Base
 from cinefeedarr.match_approvals import MatchApproval, approve
 from cinefeedarr.models import Movie
+
 
 @pytest.fixture
 def db():

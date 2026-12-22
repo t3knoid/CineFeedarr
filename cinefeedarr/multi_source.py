@@ -3,10 +3,12 @@
 This module deliberately does not alter SyncPipeline's database/matching behavior.
 A source is enabled only when its pipeline is explicitly registered.
 """
+
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Protocol
+from typing import Protocol
 
 
 class RunnablePipeline(Protocol):

@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 import pytest
+
 from cinefeedarr.multi_source import MultiSourceRunner
 
 
