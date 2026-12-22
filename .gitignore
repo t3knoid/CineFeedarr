@@ -9,6 +9,7 @@ build/
 dist/
 dist.tmp/
 .env
+.iffr-browser/
 data/*.db
 data/*.db-*
 *.sqlite
